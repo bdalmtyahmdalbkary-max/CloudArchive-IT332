@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+
+{% block title %}Monitoring · CloudArchive{% endblock %}
+{% block heading %}System monitoring{% endblock %}
+{% block subheading %}Live node status, heartbeat, election state and availability{% endblock %}
+
+{% block topbar_actions %}
+<button class="btn" id="btn-election">Trigger election</button>
+{% endblock %}
+
+{% block content %}
+<section class="grid cols-4" aria-label="Cluster summary">
+  <div class="card metric">
+    <div class="label">Current leader</div>
+    <div class="value truncate" id="m-leader">—</div>
+    <div class="meta" id="m-leader-meta">term —</div>
+  </div>
+  <div class="card metric">
+    <div class="label">Active nodes</div>
+    <div class="value" id="m-nodes">—</div>
+    <div class="meta" id="m-nodes-meta">probing…</div>
+  </div>
+  <div class="card metric">
+    <div class="label">Availability</div>
+    <div class="value" id="m-availability">—</div>
+    <div class="meta">reachable / total</div>
+  </div>
+  <div class="card metric">
+    <div class="label">S3 status</div>
+    <div class="value truncate" id="m-storage">—</div>
+    <div class="meta" id="m-storage-meta">—</div>
+  </div>
+</section>
+
+<section class="card" style="margin-top:16px">
+  <div class="card-head">
+    <h2>Nodes</h2>
+    <span class="muted small" id="watched-at">—</span>
+  </div>
+  <div class="card-body">
+    <div class="grid cols-2" id="node-grid">
+      <div class="node-card"><div class="skeleton"></div></div>
+      <div class="node-card"><div class="skeleton"></div></div>
+    </div>
+  </div>
+</section>
+
+<section class="grid side" style="margin-top:16px">
+  <div class="card">
+    <div class="card-head">
+      <h2>Coordination log</h2>
+      <span class="badge info" id="election-badge">election: —</span>
+    </div>
+    <div class="card-body">
+      <p class="muted small" style="margin-bottom:12px">
+        Real frames exchanged between the containers: ELECTION, OK, COORDINATOR and HEARTBEAT.
+        A silent leader produces HEARTBEAT_TIMEOUT, then a new COORDINATOR.
+      </p>
+      <ul class="log" id="message-log">
+        <li><span class="kind">—</span><span class="muted">No frames yet.</span></li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>Timing</h2></div>
+    <div class="card-body">
+      <dl class="kv" style="grid-template-columns: 1fr auto">
+        <dt>Heartbeat interval</dt><dd id="t-interval">—</dd>
+        <dt>Failure timeout</dt><dd id="t-timeout">—</dd>
+        <dt>Election timeout</dt><dd id="t-election">—</dd>
+        <dt>Watchdog running</dt><dd id="t-watchdog">—</dd>
+        <dt>Requests handled</dt><dd id="t-requests">—</dd>
+        <dt>Uploads handled</dt><dd id="t-uploads">—</dd>
+        <dt>Uptime</dt><dd id="t-uptime">—</dd>
+      </dl>
+      <p class="muted small" style="margin-top:14px">
+        A heartbeat timeout is a suspicion, not proof: a paused process and a saturated
+        network look identical from here.
+      </p>
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/monitoring.js') }}"></script>
+{% endblock %}

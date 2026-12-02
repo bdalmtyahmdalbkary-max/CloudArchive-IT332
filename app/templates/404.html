@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+
+{% block title %}Page not found · CloudArchive{% endblock %}
+{% block heading %}Page not found{% endblock %}
+{% block subheading %}That address does not exist in this archive{% endblock %}
+
+{% block content %}
+<div class="card">
+  <div class="empty">
+    <h3>Nothing here</h3>
+    <p class="muted">The page or document you asked for could not be found.</p>
+    <p style="margin-top:14px"><a class="btn btn-primary" href="/">Back to dashboard</a></p>
+  </div>
+</div>
+{% endblock %}

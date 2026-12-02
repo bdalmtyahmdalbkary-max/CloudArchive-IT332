@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+
+{% block title %}Document · CloudArchive{% endblock %}
+{% block heading %}Document details{% endblock %}
+{% block subheading %}Metadata, storage location and secure access link{% endblock %}
+
+{% block topbar_actions %}
+<a class="btn" href="/documents">Back to documents</a>
+{% endblock %}
+
+{% block content %}
+<div class="grid side">
+  <div class="card">
+    <div class="card-head">
+      <h2 id="doc-title">Loading…</h2>
+      <span class="badge" id="doc-category">—</span>
+    </div>
+    <div class="card-body">
+      <dl class="kv" id="doc-details">
+        <dt>Description</dt><dd class="muted">Loading…</dd>
+      </dl>
+    </div>
+  </div>
+
+  <div style="display:flex; flex-direction:column; gap:16px">
+    <div class="card">
+      <div class="card-head"><h2>Access</h2></div>
+      <div class="card-body">
+        <p class="muted small">
+          Links are presigned and valid for 15 minutes. The object itself stays private:
+          nothing in the bucket is publicly readable.
+        </p>
+        <div style="display:flex; flex-direction:column; gap:9px; margin-top:14px">
+          <button class="btn btn-primary" id="btn-view">Open document</button>
+          <button class="btn" id="btn-download">Download copy</button>
+          <button class="btn" id="btn-refresh">Refresh metadata</button>
+          <button class="btn btn-danger" id="btn-delete">Delete document</button>
+        </div>
+        <p class="muted small" id="link-status" style="margin-top:12px"></p>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Storage</h2><span class="badge info">AWS S3</span></div>
+      <div class="card-body">
+        <dl class="kv" style="grid-template-columns: 1fr auto">
+          <dt>Bucket</dt><dd class="mono" id="storage-bucket">—</dd>
+          <dt>Object key</dt><dd class="mono" id="storage-key" style="max-width:190px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap">—</dd>
+          <dt>Encryption</dt><dd id="storage-encryption">—</dd>
+        </dl>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>window.DOCUMENT_ID = "{{ doc_id }}";</script>
+<script src="{{ url_for('static', filename='js/document.js') }}"></script>
+{% endblock %}

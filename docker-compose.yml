@@ -1,0 +1,88 @@
+services:
+  node1:
+    build: .
+    image: cloudarchive-node:latest
+    container_name: cloudarchive-node1
+    environment:
+      # Production refuses to boot with a placeholder token or an unusable bucket
+      # name, instead of failing later during the demonstration.
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      NODE_ID: "1"
+      NODE_PRIORITY: "10"
+      NODE_PORT: "5000"
+      PEERS: "http://node2:5000"
+      # Required for the Bully comparison: node 1 must know node 2 outranks it.
+      PEER_PRIORITIES: "http://node2:5000=20"
+      S3_BUCKET: ${S3_BUCKET:?set S3_BUCKET in .env}
+      S3_DOC_PREFIX: ${S3_DOC_PREFIX:-documents/}
+      S3_META_PREFIX: ${S3_META_PREFIX:-meta/}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      HEARTBEAT_INTERVAL_SECONDS: ${HEARTBEAT_INTERVAL_SECONDS:-2}
+      FAILURE_TIMEOUT_SECONDS: ${FAILURE_TIMEOUT_SECONDS:-6}
+      ELECTION_TIMEOUT_SECONDS: ${ELECTION_TIMEOUT_SECONDS:-8}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
+    ports:
+      - "8000:5000"
+    networks:
+      - cloudarchive-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5000/api/health"]
+      interval: 15s
+      timeout: 4s
+      retries: 3
+      start_period: 20s
+
+  node2:
+    build: .
+    image: cloudarchive-node:latest
+    container_name: cloudarchive-node2
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      NODE_ID: "2"
+      NODE_PRIORITY: "20"
+      NODE_PORT: "5000"
+      PEERS: "http://node1:5000"
+      PEER_PRIORITIES: "http://node1:5000=10"
+      S3_BUCKET: ${S3_BUCKET:?set S3_BUCKET in .env}
+      S3_DOC_PREFIX: ${S3_DOC_PREFIX:-documents/}
+      S3_META_PREFIX: ${S3_META_PREFIX:-meta/}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      HEARTBEAT_INTERVAL_SECONDS: ${HEARTBEAT_INTERVAL_SECONDS:-2}
+      FAILURE_TIMEOUT_SECONDS: ${FAILURE_TIMEOUT_SECONDS:-6}
+      ELECTION_TIMEOUT_SECONDS: ${ELECTION_TIMEOUT_SECONDS:-8}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
+    ports:
+      - "8001:5000"
+    networks:
+      - cloudarchive-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5000/api/health"]
+      interval: 15s
+      timeout: 4s
+      retries: 3
+      start_period: 20s
+
+  # Bonus: reverse proxy in front of both nodes.
+  # Start with:  docker compose --profile bonus up -d
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: cloudarchive-nginx
+    depends_on:
+      - node1
+      - node2
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - cloudarchive-net
+    profiles:
+      - bonus
+
+networks:
+  cloudarchive-net:
+    driver: bridge

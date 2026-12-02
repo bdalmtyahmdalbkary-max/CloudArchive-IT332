@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+
+{% block title %}Documents · CloudArchive{% endblock %}
+{% block heading %}Documents{% endblock %}
+{% block subheading %}Search, filter and manage every archived document{% endblock %}
+
+{% block topbar_actions %}
+<a class="btn btn-primary" href="/#upload-form">Upload</a>
+{% endblock %}
+
+{% block content %}
+<section class="card">
+  <div class="card-head">
+    <h2>Archive</h2>
+    <span class="badge" id="result-count">—</span>
+  </div>
+  <div class="card-body">
+    <form class="filters" id="filter-form" role="search">
+      <div class="field">
+        <label for="filter-q">Search</label>
+        <input type="search" id="filter-q" placeholder="Name, file, description…">
+      </div>
+      <div class="field">
+        <label for="filter-category">Category</label>
+        <select id="filter-category">
+          <option value="">All categories</option>
+          {% for category in categories %}
+          <option value="{{ category }}">{{ category }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="filter-from">From</label>
+        <input type="date" id="filter-from">
+      </div>
+      <div class="field">
+        <label for="filter-to">To</label>
+        <input type="date" id="filter-to">
+      </div>
+      <div style="display:flex; gap:8px">
+        <button type="submit" class="btn btn-primary">Apply</button>
+        <button type="button" class="btn" id="filter-reset">Reset</button>
+      </div>
+    </form>
+  </div>
+</section>
+
+<section class="card" style="margin-top:16px">
+  <div style="overflow-x:auto">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Document</th>
+          <th>Category</th>
+          <th>Type</th>
+          <th>Size</th>
+          <th>Uploaded</th>
+          <th style="text-align:right">Actions</th>
+        </tr>
+      </thead>
+      <tbody id="documents-body">
+        <tr><td colspan="6" class="muted">Loading documents…</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<dialog id="confirm-dialog" style="border:1px solid var(--line); border-radius:12px; padding:0; max-width:420px">
+  <div style="padding:18px 20px">
+    <h3 style="margin-bottom:8px">Delete document?</h3>
+    <p class="muted small" id="confirm-text">This removes the record and the stored object.</p>
+  </div>
+  <div style="display:flex; justify-content:flex-end; gap:8px; padding:0 20px 18px">
+    <button class="btn" id="confirm-cancel" type="button">Cancel</button>
+    <button class="btn btn-danger" id="confirm-ok" type="button">Delete</button>
+  </div>
+</dialog>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/documents.js') }}"></script>
+{% endblock %}

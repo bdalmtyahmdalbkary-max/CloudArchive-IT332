@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}CloudArchive{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H10l2 2.5h5.5A2.5 2.5 0 0 1 20 10v7.5A2.5 2.5 0 0 1 17.5 20h-11A2.5 2.5 0 0 1 4 17.5z"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <strong>CloudArchive</strong>
+          <small>Distributed document archive</small>
+        </span>
+      </a>
+
+      <nav class="nav" aria-label="Main">
+        <a href="/" class="{% if active == 'dashboard' %}is-active{% endif %}">
+          <span class="dot"></span> Dashboard
+        </a>
+        <a href="/documents" class="{% if active == 'documents' %}is-active{% endif %}">
+          <span class="dot"></span> Documents
+        </a>
+        <a href="/monitoring" class="{% if active == 'monitoring' %}is-active{% endif %}">
+          <span class="dot"></span> Monitoring
+        </a>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="node-chip" id="sidebar-node">
+          <span class="pulse"></span>
+          <span>Node {{ node_id }}</span>
+        </div>
+        <p class="muted small">IT332 · Distributed Systems &amp; Cloud Computing</p>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1>{% block heading %}Dashboard{% endblock %}</h1>
+          <p class="muted" id="page-subtitle">{% block subheading %}{% endblock %}</p>
+        </div>
+        <div class="topbar-actions">
+          <span class="status-pill" id="system-status" data-state="unknown">
+            <span class="pulse"></span><span class="label">checking…</span>
+          </span>
+          {% block topbar_actions %}{% endblock %}
+        </div>
+      </header>
+
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+  <script src="{{ url_for('static', filename='js/api.js') }}"></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

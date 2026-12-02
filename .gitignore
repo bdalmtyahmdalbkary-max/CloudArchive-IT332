@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.venv-test/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Rendered IAM policy (contains a real bucket name, regenerate locally)
+iam/rendered-policy.json
+
+# Local artefacts
+*.log
+logs/
+*.zip
+.DS_Store
+.idea/
+.vscode/

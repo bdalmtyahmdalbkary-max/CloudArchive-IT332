@@ -1,0 +1,13 @@
+{# Reusable markup fragments. Imported with {% from "partials.html" import name %}. #}
+
+{% macro metric(label, value, meta='') -%}
+<div class="card metric">
+  <div class="label">{{ label }}</div>
+  <div class="value">{{ value }}</div>
+  {% if meta %}<div class="meta">{{ meta }}</div>{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro badge(text, kind='') -%}
+<span class="badge {{ kind }}">{{ text }}</span>
+{%- endmacro %}

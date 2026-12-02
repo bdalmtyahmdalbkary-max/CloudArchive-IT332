@@ -1,0 +1,33 @@
+# Version control / local state
+.git
+.gitignore
+.venv
+.venv-test
+venv
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Generated / rendered artefacts
+iam/rendered-policy.json
+*.zip
+*.log
+logs/
+
+# Tests are excluded from the runtime image (run them on the host)
+tests/
+docs/
+
+# Editor and OS noise
+.idea
+.vscode
+.DS_Store

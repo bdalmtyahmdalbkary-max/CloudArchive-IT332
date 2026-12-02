@@ -1,0 +1,159 @@
+{% extends "base.html" %}
+{% from "partials.html" import metric %}
+
+{% block title %}Dashboard · CloudArchive{% endblock %}
+{% block heading %}Dashboard{% endblock %}
+{% block subheading %}Live state of the archive, the cluster and cloud storage{% endblock %}
+
+{% block content %}
+<section class="grid cols-4" aria-label="Key metrics">
+  <div class="card metric">
+    <div class="label">Total documents</div>
+    <div class="value" id="metric-total">—</div>
+    <div class="meta" id="metric-total-meta">loading…</div>
+  </div>
+  <div class="card metric">
+    <div class="label">Uploaded today</div>
+    <div class="value" id="metric-today">—</div>
+    <div class="meta">since 00:00 UTC</div>
+  </div>
+  <div class="card metric">
+    <div class="label">Storage used</div>
+    <div class="value" id="metric-storage">—</div>
+    <div class="meta" id="metric-storage-meta">sum of stored objects</div>
+  </div>
+  <div class="card metric">
+    <div class="label">Active nodes</div>
+    <div class="value" id="metric-nodes">—</div>
+    <div class="meta" id="metric-nodes-meta">probing…</div>
+  </div>
+</section>
+
+<section class="grid side" style="margin-top:16px">
+  <div class="card">
+    <div class="card-head">
+      <h2>Upload documents</h2>
+      <span class="badge info">POST /api/upload</span>
+    </div>
+    <div class="card-body">
+      <form id="upload-form" novalidate>
+        <div class="dropzone" id="dropzone" role="button" tabindex="0"
+             aria-label="Choose a file or drag it here">
+          <div class="icon-lg" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M12 16V4m0 0 4 4m-4-4-4 4M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+            </svg>
+          </div>
+          <div class="big">Drop a document here</div>
+          <div class="muted small">or click to browse · max {{ max_upload_mb }} MB</div>
+          <input type="file" id="file-input" hidden
+                 accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.json,.md,.rtf,.png,.jpg,.jpeg,.webp,.zip">
+        </div>
+
+        <div id="file-pill" class="file-pill" hidden>
+          <span class="mono" id="file-name"></span>
+          <span class="muted small nowrap" id="file-size"></span>
+        </div>
+
+        <div class="progress" id="upload-progress" hidden><span></span></div>
+
+        <div class="grid cols-2" style="margin-top:14px">
+          <div class="field">
+            <label for="doc-name">Document name</label>
+            <input type="text" id="doc-name" maxlength="120" placeholder="e.g. Quarterly Financial Report">
+          </div>
+          <div class="field">
+            <label for="doc-category">Category</label>
+            <select id="doc-category">
+              {% for category in categories %}
+              <option value="{{ category }}">{{ category }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+
+        <div class="field" style="margin-top:12px">
+          <label for="doc-description">Description</label>
+          <textarea id="doc-description" maxlength="500" placeholder="Optional notes about this document"></textarea>
+        </div>
+
+        <div style="display:flex; gap:10px; margin-top:16px; align-items:center">
+          <button type="submit" class="btn btn-primary" id="upload-button">Upload document</button>
+          <button type="button" class="btn btn-ghost" id="upload-reset" hidden>Clear</button>
+          <span class="muted small" id="upload-hint">Files are validated, then stored in Amazon S3.</span>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div style="display:flex; flex-direction:column; gap:16px">
+    <div class="card">
+      <div class="card-head"><h2>Cluster</h2><a href="/monitoring" class="small">Open monitoring</a></div>
+      <div class="card-body">
+        <dl class="kv" style="grid-template-columns: 1fr auto">
+          <dt>Current leader</dt><dd id="cluster-leader">—</dd>
+          <dt>Term</dt><dd id="cluster-term">—</dd>
+          <dt>Election state</dt><dd id="cluster-election">—</dd>
+          <dt>Heartbeat interval</dt><dd id="cluster-interval">—</dd>
+          <dt>Availability</dt><dd id="cluster-availability">—</dd>
+        </dl>
+        <div style="margin-top:14px">
+          <div class="muted small" style="margin-bottom:6px">Nodes</div>
+          <div id="cluster-nodes" class="small"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Storage</h2><span class="badge" id="storage-badge">checking</span></div>
+      <div class="card-body">
+        <dl class="kv" style="grid-template-columns: 1fr auto">
+          <dt>Provider</dt><dd>AWS S3</dd>
+          <dt>Bucket</dt><dd class="mono" id="storage-bucket">—</dd>
+          <dt>Credentials</dt><dd id="storage-credential">—</dd>
+        </dl>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="grid side" style="margin-top:16px">
+  <div class="card">
+    <div class="card-head">
+      <h2>Recent documents</h2>
+      <a href="/documents" class="small">View all</a>
+    </div>
+    <div style="overflow-x:auto">
+      <table class="table">
+        <thead>
+          <tr><th>Name</th><th>Category</th><th>Size</th><th>Uploaded</th></tr>
+        </thead>
+        <tbody id="recent-body">
+          <tr><td colspan="4" class="muted">Loading…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div style="display:flex; flex-direction:column; gap:16px">
+    <div class="card">
+      <div class="card-head"><h2>Documents by category</h2></div>
+      <div class="card-body">
+        <div class="bars" id="category-bars"><div class="skeleton"></div></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Recent activity</h2></div>
+      <div class="card-body">
+        <ul class="activity" id="activity-list">
+          <li><div class="body"><div class="muted small">No activity yet on this node.</div></div></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+{% endblock %}
