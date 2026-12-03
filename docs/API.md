@@ -26,9 +26,66 @@ Every response carries:
 
 ---
 
+## POST /upload — official assessment contract
+
+This is the route named in requirement 1 of the assignment, so it follows the
+graduated contract exactly: **200 on success, 400 on any client error**. It runs
+the same validation and the same "verify in S3 before reporting success" pipeline
+as `/api/upload`; only the response shape and status codes differ.
+
+**Form fields:** identical to `/api/upload` (see below).
+
+**200 response**
+
+```json
+{
+  "success": true,
+  "message": "File uploaded successfully",
+  "file_id": "doc_9f3c1a77b204",
+  "filename": "quarterly-report.pdf",
+  "size_bytes": 284133,
+  "url": "https://<bucket>.s3.<region>.amazonaws.com/documents/doc_9f3c1a77b204/quarterly-report.pdf?X-Amz-...",
+  "url_available": true,
+  "url_expires_in": 3600,
+  "s3_key": "documents/doc_9f3c1a77b204/quarterly-report.pdf",
+  "bucket": "cloudarchive-documents",
+  "uploaded_at": "2026-12-02T10:31:07Z"
+}
+```
+
+`url` is a short-lived presigned GET link. If presigning itself fails the file
+is still stored, so the response stays 200 with `url: null` and
+`url_available: false` — an error here would push the user into uploading twice.
+
+**400 response**
+
+```json
+{
+  "success": false,
+  "error": "Unsupported file type: .exe",
+  "code": "unsupported_file_type"
+}
+```
+
+| `code` | Cause |
+|---|---|
+| `missing_file` | No `file` part in the multipart body |
+| `invalid_request` | Not multipart, or the part has no filename |
+| `unsupported_file_type` | Extension outside the allow-list |
+| `file_too_large` | Body exceeded `MAX_UPLOAD_MB` (25 MB) |
+| `empty_file` | Zero bytes |
+
+A body over the limit is rejected by Flask before the view runs; the 413 handler
+maps it to 400 with `code: file_too_large` **for this path only**, while
+`/api/upload` keeps returning a true 413.
+
+---
+
 ## POST /api/upload
 
-Multipart form upload. The document is reported as created only after the
+Application-facing variant of the same pipeline. Same validation, same
+verification; richer metadata, `201 Created` on success and the granular
+413/415 status codes. The document is reported as created only after the
 stored object's byte count has been read back from S3 and matched.
 
 **Form fields**

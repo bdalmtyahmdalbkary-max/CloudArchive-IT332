@@ -1,4 +1,9 @@
-# CloudArchive — Oral Examination Preparation
+# CloudArchive — Oral Examination Preparation (historical snapshot)
+
+> **Superseded by `ORAL_QA.md`** at the repository root, which is the question set
+> to rehearse from (48 answers, including the two-route upload decision and how to
+> answer about what was *not* verified). This version holds extra distributed-systems
+> background and stays useful as depth.
 
 Answer shape used throughout: **claim → mechanism → evidence**. An examiner is
 looking for the mechanism and for whether you know where your own system breaks.

@@ -1,568 +1,597 @@
-# CloudArchive
+# CloudArchive-IT332 — Distributed Cloud File Archive
 
-**Distributed Cloud Document Management & Archiving System**
-IT332 — Distributed Systems & Cloud Computing
+**IT332 · Distributed Systems & Cloud Computing · Final Project**
 
-Two independent application nodes store documents in AWS S3, elect a coordinator
-with a real HTTP Bully algorithm, detect a dead leader with heartbeats, and fail
-over automatically. An optional Nginx layer load-balances client traffic across
-both nodes.
-
-> **Honesty note.** Everything marked *verified* in this repository was executed
-> in this environment and the output is reproducible with
-> `python scripts/verify_cluster.py`. Everything requiring AWS credentials or
-> Docker is marked **NOT VERIFIED** and was never claimed otherwise. See
-> [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md).
+نظام أرشفة وثائق موزّع: خدمة رفع ملفات مبنية على Flask تُخزّن الملفات في Amazon S3،
+وتعمل كنسختين مستقلتين (حاويتين) على نفس خادم EC2، وتتفقان على قائد واحد عبر
+خوارزمية Bully مع مراقبة Heartbeat وتجاوز فشل تلقائي (Fault Tolerance)، وأمامهما
+Nginx لتوزيع الأحمال (بند البونص).
 
 ---
 
-## 1. Project overview
+## 1. اسم المشروع (Project name)
 
-CloudArchive is a document archive where the storage layer is Amazon S3 and the
-application layer is a pair of cooperating web nodes. A user uploads a file
-through either node; the bytes go to S3, the metadata record goes to S3, and the
-document immediately appears on both nodes because neither keeps its own copy of
-the archive index.
+`CloudArchive-IT332` — Cloud-Native File Sharing Service with distributed leader election.
 
-The distributed behaviour is not decorative: killing the leader really does
-trigger a timeout, an election, a term increment and a new coordinator, and the
-survivor continues serving the same archive.
+## 2. وصف المشروع (Description)
 
-## 2. Objectives and scope
+CloudArchive خدمة مشاركة ملفات Cloud-Native:
 
-**Delivered**
+- المستخدم يرفع ملفاً عبر `POST /upload` فيُخزَّن الملف في **Amazon S3** (وليس على قرص
+  الحاوية)، ويُعاد له **رابط وصول موقّع (presigned URL)** صالح لمدة محدودة.
+- بيانات الملف الوصفية (الاسم، الحجم، التصنيف، المفتاح داخل الـ Bucket) تُخزَّن أيضاً
+  ككائن JSON داخل نفس الـ Bucket تحت `meta/`، لذلك أي عقدة تستطيع عرض/تنزيل أي ملف
+  رُفع عبر العقدة الأخرى — الحالة المشتركة هي S3 وليست ذاكرة العملية.
+- تُشغَّل **نسختان** من التطبيق (Node 1 و Node 2) كحاويتين منفصلتين. كل عقدة تعرف
+  أولويات الأخرى، وتتبادل رسائل `ELECTION` / `OK` / `COORDINATOR` / `HEARTBEAT`
+  عبر HTTP حقيقي.
+- عند توقف القائد، يكتشف ذلك عبر Heartbeat بعد `FAILURE_TIMEOUT_SECONDS`، فيبدأ
+  انتخاب جديد وينتقل القائد للعقدة الأخرى، ويستمر النظام في خدمة الطلبات.
+- Nginx (اختياري) يوزّع الطلبات على العقدتين بـ `least_conn`، ويعيد المحاولة على
+  العقدة الأخرى عند فشل إحداهما.
 
-1. Upload to a real S3 bucket with server-side encryption and no static keys.
-2. Full document management: list, search, category filter, date filter, detail,
-   presigned access link, delete.
-3. Two independent nodes with a real Bully election (ELECTION / OK / COORDINATOR).
-4. Heartbeat monitoring with automatic re-election after leader death.
-5. Multithreaded request handling with an explicit concurrency proof.
-6. Optional Nginx `least_conn` load balancing.
-7. Five-view web interface driven entirely by live API state.
-8. Automated tests, a two-process cluster verifier, and complete documentation.
+## 3. أهداف المشروع (Objectives)
 
-**Out of scope** — versioning of document content, multi-tenant accounts, document
-editing, full-text search inside file bodies, and three-or-more-node quorum. Each
-of these is named in section 22 rather than silently missing.
+1. بناء خدمة رفع ملفات حقيقية تصل إلى S3 عبر `boto3` وترجع الرابط للمستخدم.
+2. الوصول إلى AWS بدون أي مفتاح مكتوب في الكود (IAM Role على EC2).
+3. تغليف التطبيق في صورة Docker قابلة للنشر، مع فهم Port Mapping.
+4. تطبيق مفهوم موزّع حقيقي: Leader Election + Heartbeat + Fault Tolerance بين عمليتين.
+5. معالجة الطلبات المتزامنة (Multithreading) مع تحقق صحيح من الملفات وأكواد HTTP.
+6. توثيق كامل + عرض حي + إجابات مناقشة شفهية.
+7. (بونص) توزيع أحمال عبر Nginx يعمل بالتكامل مع انتخاب القائد دون الخلط بينهما.
 
-## 3. Architecture overview
+## 4. المتطلبات الرسمية العشرة (Official requirements)
 
-```
-                  browser
-                     │
-                     ▼
-        ┌────────────────────────────┐
-        │ Nginx :80  (bonus profile) │  least_conn
-        │ location /internal/ → 403  │
-        └──────────┬─────────────────┘
-        ┌──────────┴───────────┐
-        ▼                      ▼
- ┌──────────────┐       ┌──────────────┐
- │ node1 :5000  │◄─────►│ node2 :5000  │
- │ priority 10  │  HTTP │ priority 20  │
- │ 1 worker ×16 │       │ 1 worker ×16 │
- └──────┬───────┘       └──────┬───────┘
-        └──────────┬───────────┘
-                   ▼
-        ┌────────────────────┐
-        │  AWS S3 (one bucket)│
-        │  documents/<id>/<f> │
-        │  meta/<id>.json     │
-        └────────────────────┘
-```
-
-Full detail, including the process model and the reason for exactly one Gunicorn
-worker, is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
-
-## 4. Technology stack
-
-| Layer | Choice | Why |
+| # | المتطلب الرسمي | كيف نُفِّذ |
 |---|---|---|
-| Web framework | Flask 3.0 | Small surface, explicit routes, easy to audit |
-| WSGI server | Gunicorn (1 worker × 16 threads) | Threads for concurrency, one process for one election state |
-| Object storage | AWS S3 via boto3 | Durable shared state between nodes |
-| Credentials | EC2 instance role (IMDSv2) | No key in code, image or compose file |
-| Inter-node transport | `requests` over HTTP | The election must be visible and testable |
-| Load balancer | Nginx 1.27 (`least_conn`) | Bonus requirement, isolated behind a profile |
-| Frontend | Server-rendered shell + vanilla JS | No build step in the image; state always from the API |
-| Tests | pytest | 9 test modules, S3 replaced in memory |
-| Container | `python:3.12-slim`, non-root UID 10001 | Small image, no root process |
+| 1 | Flask + `POST /upload` + boto3 → S3 + إرجاع الرابط | `app/routes/upload.py` — مسار `/upload` (والحفاظ على `/api/upload` للواجهة) |
+| 2 | S3 Bucket + IAM Role على EC2 بدون Access Keys | `app/services/s3_service.py` (default provider chain) + `iam/` |
+| 3 | Dockerfile + فهم `-p 8000:5000` | `Dockerfile` + `docker-compose.yml` |
+| 4 | النشر على EC2 Ubuntu + Security Groups | `docs/DEPLOYMENT.md` |
+| 5 | نسختان + Bully + Heartbeat + Fault Tolerance | `app/distributed/` (bully, heartbeat, node, leader_manager) |
+| 6 | Multithreading + تحقق + أكواد الحالة | Gunicorn 1 worker × 16 threads + `app/utils/validators.py` |
+| 7 | README + توزيع أدوار الطلاب الثلاثة | هذا الملف (§20 Team Roles) |
+| 8 | لا شرائح عرض — عرض حي + مناقشة شفهية | `DEMO_GUIDE.md` + `ORAL_QA.md` |
+| 9 | التسليم + التنظيف بعد المناقشة | `CLEANUP.md` + `scripts/cleanup.sh` |
+| 10 | (بونص) Load Balancing بـ Nginx | `nginx/nginx.conf` + `docker compose --profile bonus up -d` |
 
-## 5. Project structure
+## 5. التقنيات المستخدمة (Technology stack)
+
+| الطبقة | التقنية |
+|---|---|
+| Web framework | Python 3.12 · Flask 3.0.3 |
+| WSGI server | Gunicorn 22 (worker واحد + threads) |
+| Storage | Amazon S3 عبر boto3 1.34 (SSE AES256) |
+| HTTP بين العقد | requests 2.32 |
+| الحاويات | Docker · Docker Compose |
+| Load balancer | Nginx 1.27 (least_conn) |
+| السحابة | AWS EC2 (Ubuntu) · IAM Role · Security Groups |
+| الاختبارات | pytest 8.3 (+ خادم S3 محلي للتحقق من طرف إلى طرف) |
+| الواجهة | Flask templates + HTML/CSS/JS (بدون mock data) |
+
+## 6. Software Architecture
 
 ```
-CloudArchive/
+                     ┌──────────────────────────┐
+   المتصفح / curl →   │  Nginx  (اختياري، بونص)   │  least_conn + retry
+                     └───────────┬──────────────┘
+                    ┌────────────┴─────────────┐
+                    ▼                          ▼
+          ┌───────────────────┐      ┌───────────────────┐
+          │  Node 1 (:5000)   │◄────►│  Node 2 (:5000)   │
+          │  Flask + Gunicorn │ HTTP │  Flask + Gunicorn │
+          │  Bully + Heartbeat│      │  Bully + Heartbeat│
+          └─────────┬─────────┘      └─────────┬─────────┘
+                    │                          │
+                    └──────────┬───────────────┘
+                               ▼
+                ┌──────────────────────────────┐
+                │   Amazon S3 Bucket           │
+                │   documents/<id>/<file>      │
+                │   meta/<id>.json             │
+                └──────────────────────────────┘
+```
+
+- **البيانات المشتركة** بين العقدتين هي S3 فقط؛ لا ذاكرة مشتركة ولا قاعدة بيانات محلية.
+- **حالة الانتخاب** (node id, term, leader, heartbeat clock) تعيش داخل عملية كل عقدة
+  ومحميّة بقفل `threading.RLock`.
+- **القيادة والموازنة مفهومان مختلفان**: Nginx يوزّع *الطلبات*، وBully يختار *القائد*.
+  كل عقدة تخدم أي طلب حتى لو لم تكن القائد.
+
+## 7. Project Structure
+
+```
+CloudArchive-IT332-Final/
 ├── app/
-│   ├── __init__.py              # application factory, error handlers, page routes
-│   ├── config.py                # environment parsing + production validation
+│   ├── __init__.py              # application factory + error handlers
+│   ├── config.py                # env-based config + startup validation
 │   ├── distributed/
-│   │   ├── node.py              # single source of truth for cluster state
-│   │   ├── bully.py             # ELECTION / OK / COORDINATOR
-│   │   ├── heartbeat.py         # liveness detection + unattended recovery
-│   │   └── leader_manager.py    # cluster view composed from live probes
+│   │   ├── node.py              # node identity + cluster state (thread-safe)
+│   │   ├── bully.py             # Bully algorithm over HTTP
+│   │   ├── heartbeat.py         # liveness supervision + auto re-election
+│   │   └── leader_manager.py    # composed cluster/storage view
 │   ├── routes/
-│   │   ├── upload.py            # POST /api/upload
-│   │   ├── documents.py         # list, detail, link, delete, stats
-│   │   └── monitoring.py        # health, cluster, election, /internal/*
+│   │   ├── upload.py            # POST /upload  +  POST /api/upload
+│   │   ├── documents.py         # list / detail / link / delete / stats
+│   │   └── monitoring.py        # health, cluster status, /internal/* frames
 │   ├── services/
-│   │   ├── s3_service.py        # key layout, verify, presign, error classification
-│   │   └── document_service.py  # upload/rollback rules, listing, delete
-│   ├── utils/                   # validators, logger, internal-endpoint guard
-│   ├── templates/               # base shell + 5 pages + 404
-│   └── static/                  # css + js
-├── tests/                       # 9 modules, S3 replaced in memory
-├── scripts/
-│   ├── start.sh                 # two local processes, no Docker
-│   ├── test_cluster.sh          # tests + static checks + cluster verification
-│   ├── verify_cluster.py        # real election/crash/recovery proof
-│   └── cleanup.sh               # guarded AWS teardown
-├── nginx/nginx.conf             # least_conn, /internal/ 403
-├── iam/ec2-s3-least-privilege.json
-├── iam/render-policy.sh
+│   │   ├── s3_service.py        # boto3 client, keys, presigned URLs, health
+│   │   └── document_service.py  # validation → store → verify → metadata
+│   ├── utils/                   # validators, internal-only decorator, logging
+│   ├── templates/               # dashboard, documents, detail, monitoring
+│   └── static/                  # CSS + JS (real API calls, no mocks)
+├── docs/                        # API, architecture, deployment, audit, compliance
+├── iam/                         # least-privilege policy + renderer
+├── nginx/nginx.conf             # bonus load balancer
+├── scripts/                     # start, verify_cluster, verify_upload_s3,
+│                                # verify_nginx, validate_deployment, cleanup
+├── tests/                       # pytest suite (no AWS calls)
 ├── Dockerfile
 ├── docker-compose.yml
 ├── requirements.txt / requirements-dev.txt
-├── pytest.ini
 ├── .env.example
-└── docs/                        # architecture, API, deployment, demo, oral, compliance
+├── README.md  DEMO_GUIDE.md  ORAL_QA.md  CLEANUP.md  FINAL_AUDIT_REPORT.md
+└── run.py
 ```
 
-## 6. Distributed system design — Bully algorithm
+## 8. Flask API Documentation
 
-Implemented in `app/distributed/bully.py` over real HTTP POSTs.
+الواجهة الأساسية (كل الردود JSON):
 
-**Message flow**
-
-1. A node that suspects the coordinator is gone sends `ELECTION` carrying its own
-   priority to every peer whose configured priority is **strictly higher**.
-2. A higher-priority peer replies `OK` and starts its own election, so the contest
-   escalates upward until it reaches the highest live node.
-3. A node that received `OK` does **not** claim leadership; it waits for a
-   `COORDINATOR` announcement.
-4. The highest live node receives no `OK`, announces `COORDINATOR` to every peer
-   and becomes leader for a new term.
-
-**Three guards that make it survive restarts**
-
-| Situation | Guard |
-|---|---|
-| A node reboots and starts a contest while the leader is healthy | The live leader re-asserts itself, in a term ≥ the challenger's, so its own announcement is not rejected as stale |
-| Two nodes claim the same term | The higher `(priority, node_id)` pair wins, deterministically |
-| A node outranks the current leader and joins | It adopts the current term first, then elects, so the incumbent accepts a *newer* term instead of fighting |
-
-**Verified message trace** (`scripts/verify_cluster.py`, 14/14 checks):
-
-```
-node2 (priority 20) is coordinator for term 2
-node1 (priority 10) reports the same leader and term
-SIGKILL node2  →  node1 promotes itself at term 6 after the heartbeat timeout
-node2 restarts →  resumes leadership at term 7 (legitimate higher-term hand-over)
-node1 accepts leader 2 at term 7
-```
-
-## 7. Heartbeat monitoring and fault tolerance
-
-`app/distributed/heartbeat.py` runs one daemon supervisor thread per process.
-
-* **Leader path** — every `HEARTBEAT_INTERVAL_SECONDS` (default 2 s) it POSTs
-  `/internal/heartbeat` with `{term, leader_id, priority}` to every peer.
-* **Follower path** — it checks how long since the last heartbeat. After
-  `FAILURE_TIMEOUT_SECONDS` (default 6 s) it does **not** immediately elect:
-  it probes the peer's `/api/node/status` once, so a single dropped packet cannot
-  trigger a false election. If the peer really is gone, it runs the election.
-* **No leader known** — starts a contest immediately.
-* **Stalled contest** — an election or a wait exceeding `ELECTION_TIMEOUT_SECONDS`
-  (default 8 s) is retried, so a winner that dies mid-contest cannot freeze the
-  cluster.
-* **Boot synchronisation** — a starting node adopts the newest term it can see
-  before deciding anything, so a restart cannot fabricate a competing term.
-* **Exception safety** — every tick is wrapped: the supervisor thread never dies.
-
-Timing relationship enforced by configuration validation:
-`FAILURE_TIMEOUT ≥ 2 × HEARTBEAT_INTERVAL`. A configuration that violates it is
-reported at startup.
-
-## 8. Leader election vs load balancing
-
-These are two different mechanisms and the report must not conflate them.
-
-| | Leader election (Bully) | Load balancing (Nginx) |
+| Method | Path | الغرض |
 |---|---|---|
-| Question answered | *Who coordinates?* | *Which node serves this request?* |
-| Layer | Application (`app/distributed`) | Reverse proxy (`nginx/nginx.conf`) |
-| Algorithm | Priority comparison + term numbers | Round-robin / `least_conn` |
-| Effect of a node dying | A survivor is elected coordinator | Traffic goes to the remaining `upstream` |
-| Visible evidence | `leader_id`, `term`, coordination log | `X-Served-By` header changes per request |
-| Needed for correctness | Yes | No — it is a bonus |
+| POST | `/upload` | **المسار الرسمي**: رفع ملف → S3 → إرجاع الرابط (200 / 400) |
+| POST | `/api/upload` | نفس الخدمة لواجهة الويب (201 / 400 / 413 / 415) |
+| GET | `/api/documents` | قائمة/بحث (`q`, `category`, `from`, `to`) |
+| GET | `/api/documents/<id>` | تفاصيل + رابط عرض + رابط تنزيل |
+| GET | `/api/documents/<id>/link` | رابط موقّع جديد (`disposition=inline\|attachment`) |
+| DELETE | `/api/documents/<id>` | حذف الوثيقة |
+| GET | `/api/stats` | إحصاءات لوحة التحكم |
+| GET | `/api/health` | فحص حياة (Docker healthcheck) |
+| GET | `/api/ready` | جهوزية + فحص S3 حقيقي |
+| GET | `/api/node/status` | حالة هذه العقدة (يُستخدم بين العقد) |
+| GET | `/api/cluster/status` | صورة كاملة للعنقود (فحص حي للأقران) |
+| GET | `/api/leader` | القائد الحالي + term |
+| GET | `/api/monitoring` | كل بيانات صفحة المراقبة في طلب واحد |
+| POST | `/api/election/start` | تشغيل انتخاب يدوي للعرض |
+| GET | `/api/messages` | سجل رسائل التنسيق |
+| POST | `/internal/heartbeat` | إطار heartbeat (محمي بـ token + مصدر خاص) |
+| POST | `/internal/election` | إطار ELECTION |
+| POST | `/internal/coordinator` | إعلان COORDINATOR |
 
-Both nodes serve reads and writes at all times. The leader does not own the data
-and is not a write bottleneck; it is the coordinator whose liveness the followers
-watch. With Nginx enabled, the client talks to port 80 and never sees the
-election.
+كل رد يحمل `X-Served-By` (رقم العقدة) و`X-Node-Priority` — يُستخدمان لإثبات توزيع
+الأحمال ولإثبات أي عقدة عالجت الطلب.
 
-## 9. Split-brain mitigation and its limits
-
-**What is mitigated**
-
-* Monotonic terms: a `COORDINATOR` or `HEARTBEAT` frame with `term < current` is
-  rejected, so an old leader cannot reclaim authority after being replaced.
-* Leader re-assert: a live leader answering a stale `ELECTION` keeps leadership
-  and publishes its term, ending the contest in one round trip.
-* Deterministic tie-break: equal terms are resolved by `(priority, node_id)`, so
-  two claimants cannot both be accepted by a third party.
-* Durable data lives in S3, outside both nodes, so a leadership dispute never
-  corrupts the archive.
-
-**What is honestly not solved**
-
-With exactly two nodes there is **no majority quorum**. In a true network
-partition — the leader cannot reach the follower *and* the follower's election
-messages also fail — both nodes can briefly consider themselves authoritative.
-The guards above collapse that window on the next successful message exchange,
-but they cannot eliminate it. Eliminating it requires three or more nodes and a
-majority vote (Raft/Paxos-style). This is stated as a limitation, not hidden.
-
-## 10. AWS S3 integration and IAM role
-
-**Key layout**
+## 9. شرح Upload Endpoint
 
 ```
-s3://<bucket>/documents/<doc_id>/<sanitised filename>   # the bytes
-s3://<bucket>/meta/<doc_id>.json                        # the metadata record
+POST /upload
+Content-Type: multipart/form-data
+field: file  (إلزامي)
+field: name, description, category  (اختيارية)
 ```
 
-**Upload is verified, not assumed**
+خطوات المعالجة بالترتيب:
 
-1. Upload with `ServerSideEncryption=AES256` and the detected content type.
-2. `head_object` re-reads the stored object.
-3. `ContentLength` must equal the measured upload size; a mismatch deletes the
-   object and returns 503.
-4. The metadata record is written; if that fails, the object is deleted so no
-   orphan remains.
-5. Only then is `201 Created` returned.
+1. التحقق من **وجود** الحقل `file` → وإلا `400 missing_file`.
+2. قياس الحجم من الـ stream نفسه (لا نثق في `Content-Length`).
+3. تنقية اسم الملف (يمنع `../` و`\` والأحرف الخطرة) — `secure_filename`.
+4. التحقق من **الامتداد** ضمن قائمة مسموحة → وإلا `400 unsupported_file_type` على `/upload`.
+5. رفض الملف **الفارغ** (0 بايت) → `400`.
+6. رفض الملف **الأكبر** من `MAX_UPLOAD_MB` (افتراضي 25MB) → `400 file_too_large` على `/upload`.
+7. رفع البايتات إلى S3 بـ `upload_fileobj` مع `ContentType` و`ServerSideEncryption=AES256`.
+8. **إثبات التخزين**: `head_object` وقراءة `Content-Length` ومقارنته بالحجم المُرسل؛
+   عند الاختلاف يُحذف الكائن ويُعاد خطأ (لا نُبقي ملفاً مبتوراً).
+9. كتابة سجل JSON في `meta/<id>.json` (بعد نجاح الخطوة 8 فقط). لو فشلت الكتابة يُحذف
+   الكائن (rollback) فلا تبقى وثيقة بلا سجل.
+10. توليد رابط موقّع (best-effort): فشله لا يُفشل الرفع، بل يعيد `url_available: false`.
+11. إرجاع `200` (على `/upload`) أو `201` (على `/api/upload`).
 
-**Credentials**
-
-`boto3.client("s3", region_name=...)` takes no key arguments, so boto3 walks its
-default provider chain and, on EC2, obtains rotating temporary credentials from
-the instance role through IMDSv2. A test asserts that no `aws_access_key_id` or
-`aws_secret_access_key` appears in the service module, and a repository scan
-rejects real access-key identifiers.
-
-**Least-privilege policy** — [`iam/ec2-s3-least-privilege.json`](iam/ec2-s3-least-privilege.json)
-
-| Statement | Grants |
-|---|---|
-| `ListOnlyThisBucket` | `s3:ListBucket`, `s3:GetBucketLocation` on this bucket only |
-| `ReadWriteDocumentsAndMetadataOnly` | `PutObject`, `GetObject`, `DeleteObject` under `documents/*` and `meta/*` only |
-| `DenyInsecureTransportBucket` / `…Objects` | Denies any `s3:*` over plain HTTP |
-
-No `s3:*`, no wildcard resource, no permission on any other bucket.
-
-## 11. Multithreading and concurrency
-
-* Gunicorn runs **1 worker × 16 threads** (`--threads ${WEB_THREADS}`). Each S3
-  call releases the GIL while waiting on the socket, so other threads keep
-  serving during an upload.
-* Inter-node calls use short timeouts (1.5 s) so a hung peer cannot pin a thread.
-* Shared state is guarded: `NodeState` uses one `RLock`, the activity feed uses
-  its own lock, and the escalation path uses a cooldown lock to prevent an
-  election storm from concurrent triggers.
-* **Proof**: `tests/test_concurrency.py` fires 8 simultaneous uploads through
-  separate clients and asserts 8 distinct document ids, 8 distinct object keys,
-  16 S3 objects, and byte-for-byte content integrity; another test runs uploads
-  and deletes concurrently and asserts no metadata is left without its object.
-
-*Why one worker and not `--workers 4`*: election state is per process. Multiple
-workers in one container would each hold a separate leader view and the same
-container would give contradictory answers. Redundancy comes from the second
-container; concurrency comes from threads.
-
-## 12. Data model
-
-**Metadata record** (`meta/<doc_id>.json`)
-
-| Field | Example | Notes |
-|---|---|---|
-| `id` | `doc_9f3c1a77b204` | `doc_` + 12 hex chars; validated on every lookup |
-| `name` | `Quarterly Financial Report` | ≤ 120 chars |
-| `description` | `Budget and forecast` | ≤ 500 chars |
-| `category` | `Reports` | One of Reports, Contracts, Invoices, Research, Other |
-| `filename` | `quarterly-report.pdf` | Sanitised |
-| `extension` | `.pdf` | Lower-case |
-| `content_type` | `application/pdf` | Canonical, derived from the extension |
-| `size_bytes` | `284133` | From `head_object`, not from the request |
-| `etag` | `9b2cf5…` | S3 ETag |
-| `encryption` | `AES256` | Confirms SSE was applied |
-| `bucket` | `cloudarchive-…` | For `s3://` display |
-| `object_key` | `documents/doc_…/file.pdf` | Exact location |
-| `uploaded_at` | `2026-12-02T10:31:07Z` | UTC, second precision |
-| `uploaded_by_node` | `1` | Which node accepted the upload |
-
-Storing the record in S3 rather than in process memory is what makes the two
-nodes replicas of one archive instead of two independent archives.
-
-## 13. API reference
-
-Complete request/response documentation: [`docs/API.md`](docs/API.md).
-
-| Method | Path | Purpose |
-|---|---|---|
-| `POST` | `/api/upload` | Multipart upload (field `file`) |
-| `GET` | `/api/documents` | List with `q`, `category`, `from`, `to` |
-| `GET` | `/api/documents/<id>` | Detail + inline and download links |
-| `GET` | `/api/documents/<id>/link` | Fresh presigned URL (`disposition`) |
-| `DELETE` | `/api/documents/<id>` | Delete metadata then object |
-| `GET` | `/api/stats` | Dashboard aggregates + recent activity |
-| `GET` | `/api/health` | Liveness (never touches S3) |
-| `GET` | `/api/ready` | Readiness incl. `head_bucket` |
-| `GET` | `/api/node/status` | This node's role, term, peers, counters |
-| `GET` | `/api/cluster/status` | Both nodes, probed live |
-| `GET` | `/api/leader` | Coordinator and term |
-| `GET` | `/api/monitoring` | Cluster + storage + archive in one call |
-| `POST` | `/api/election/start` | Trigger a contest manually (400 with no peers) |
-| `GET` | `/api/messages` | Coordination log |
-| `POST` | `/internal/heartbeat` `/internal/election` `/internal/coordinator` | Token-protected, private-source only |
-| `POST` | `/api/admin/seed` | Idempotent sample documents |
-| `GET` | `/api/admin/check/<id>` | Independent S3 re-read proof |
-
-**Status code contract**
-
-| Code | Meaning |
-|---|---|
-| 201 | Stored and verified (a presign failure still returns 201, with a warning) |
-| 400 | Invalid input: missing file, empty file, bad category, bad id, bad filter |
-| 403 | The instance role may not perform this S3 action |
-| 404 | No such document or endpoint |
-| 413 | Payload larger than `MAX_UPLOAD_MB` |
-| 415 | Extension not in the allow-list |
-| 503 | Storage unavailable / verification failed / link could not be minted |
-
-## 14. Web interface
-
-| View | Route | Live data |
-|---|---|---|
-| Dashboard | `/` | 4 metrics, cluster card, storage card, recent documents, category distribution, activity feed |
-| Upload | `/` (panel) | Drag-and-drop, real XHR progress, per-file result with document id |
-| Documents | `/documents` | Search, category and date filters, delete with confirmation |
-| Document detail | `/documents/<id>` | Full metadata, `s3://` location, fresh link per click, download |
-| System monitoring | `/monitoring` | Node cards, roles and priorities, coordination log, timing panel, manual election button |
-
-All values are read from the API on load and on a poll interval (5 s dashboard,
-3 s monitoring). There are no hard-coded statistics. Each response carries
-`X-Served-By`, so opening the same page through Nginx shows which container
-answered.
-
-## 15. Running locally without Docker
-
-The fast path for development and for the oral demo.
+**لماذا مساران؟** المتطلب الرسمي يسمّي `/upload` ويطلب `200/400`. الواجهة الحالية
+والاختبارات تستخدم `/api/upload` بدلالات REST (201, 413, 415). أُضيف المسار الرسمي
+دون حذف القديم، وكلاهما يستدعي نفس دالة التخزين `_store()` — لا كود مكرر ولا
+اختلاف في مكان التخزين:
 
 ```bash
-cd CloudArchive
-python3 -m venv .venv && . .venv/bin/activate
-pip install -r requirements-dev.txt
-
-# optional: real S3
-cp .env.example .env      # then set S3_BUCKET and a strong INTERNAL_TOKEN
-
-./scripts/start.sh        # node 1 :8000, node 2 :8001
+curl -F "file=@report.pdf" -F "name=Q1 Report" -F "category=Reports" \
+     http://localhost:8000/upload
 ```
 
-`scripts/start.sh` validates the configuration, generates a random internal token
-if none is provided, and launches two separate processes with logs in
-`/tmp/cloudarchive-node1.log` and `/tmp/cloudarchive-node2.log`. Use
-`./scripts/start.sh --single` for one node without election.
+## 10. شرح AWS S3
 
-Stop with `pkill -f "python3 run.py"`.
+- الـ Bucket خاص (Private). لا وصول عام للملفات.
+- بنية المفاتيح (Keys):
 
-## 16. Docker deployment
+| Key | المحتوى |
+|---|---|
+| `documents/<doc_id>/<safe-name>` | بايتات الملف الأصلي |
+| `meta/<doc_id>.json` | السجل الوصفي الكامل |
+
+- التشفير: `ServerSideEncryption=AES256` على كل كائن (بايتات + metadata).
+- الوصول للمستخدم عبر **Presigned URL** صالح 900 ثانية، ويُولَّد عند الطلب فقط
+  (`/api/documents/<id>/link`) — لا نخزّن روابط دائمة.
+- القراءة للقائمة تستخدم `list_objects_v2` مع **pagination** حتى لا تُقتطع القائمة
+  عند تجاوز 1000 مفتاح.
+- تصنيف الأخطاء: `connectivity` / `no_credentials` / `bucket_missing` /
+  `access_denied` / `not_found` — كل سبب له رسالة مختلفة، لأن «S3 معطّل» و«الصلاحية
+  مرفوضة» يحتاجان إجراءً مختلفاً.
+
+## 11. شرح IAM Role
+
+- **لا** مفاتيح داخل الكود، ولا في `.env`، ولا في الصورة، ولا في Git. `boto3`
+  يستخدم **AWS Default Credential Provider Chain**.
+- على EC2 تأتي الصلاحيات تلقائياً من **Instance Profile** عبر IMDSv2.
+- الملف `iam/ec2-s3-least-privilege.json` يمنح فقط:
+  `s3:ListBucket`, `s3:GetBucketLocation` على الـ bucket،
+  و`PutObject/GetObject/DeleteObject/AbortMultipartUpload/ListMultipartUploadParts`
+  على `documents/*` و`meta/*` فقط، مع **Deny** لأي طلب غير HTTPS.
+- توليد السياسة لبكتتك:
 
 ```bash
-cp .env.example .env
-# set S3_BUCKET, and INTERNAL_TOKEN to output of:
-#   python3 -c "import secrets; print(secrets.token_urlsafe(48))"
-
-docker compose up -d --build      # node1 :8000, node2 :8001
-docker compose --profile bonus up -d   # add Nginx on :80
-docker compose logs -f node1
-docker compose down
+./iam/render-policy.sh my-bucket-name > my-policy.json
 ```
 
-Why `8000:5000` and `8001:5000`: both containers listen on **5000 internally**
-(the app's own port, used by health checks and inter-node URLs), and the host
-ports differ so both are reachable from the browser. Using `5000:5000` twice
-would make the second container fail to bind.
+- التحقق أن التطبيق فعلاً يأخذ الصلاحية من الدور:
+  `GET /api/ready` → `"credential_source": "instance-role"`، أو من الحاوية:
 
-`ENVIRONMENT=production` (the compose default) makes the app **refuse to boot**
-with a placeholder token, an invalid bucket name, or missing peer priorities,
-instead of failing during the demonstration.
+```bash
+docker compose exec node1 curl -s http://127.0.0.1:5000/api/ready
+```
 
-## 17. AWS deployment
+## 12. شرح Docker
 
-Full procedure, including IAM creation, security groups and verification steps:
-[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+- صورة أساس `python:3.12-slim`.
+- `pip install -r requirements.txt` قبل نسخ الكود (استفادة من طبقات الكاش).
+- مستخدم غير جذري `cloudarchive` (UID 10001).
+- `HEALTHCHECK` على `/api/health`.
+- **عامل Gunicorn واحد** + 16 threads. السبب: حالة الانتخاب في ذاكرة العملية؛ لو
+  شغّلنا أكثر من worker لأصبح للحاوية الواحدة رأيان متناقضان عن القائد. التزامن
+  يأتي من الـ threads، والتكرار (replication) يأتي من الحاويتين.
 
-Summary:
+```bash
+docker build -t cloudarchive-node:latest .
+docker run --rm -p 8000:5000 --env-file .env cloudarchive-node:latest
+```
 
-1. Create a private S3 bucket (`--region` matching `AWS_REGION`).
-2. Create an IAM role `CloudArchiveEC2Role`, attach
-   `iam/ec2-s3-least-privilege.json` (rendered by `./iam/render-policy.sh <bucket>`).
-3. Launch an EC2 instance with that role attached; **no access keys anywhere**.
-4. Install Docker and the Compose plugin; copy the project; `docker compose up -d`.
-5. Allow inbound 80/8000/8001 from your address only; never expose `/internal/`.
-6. Verify with `/api/ready` (must report `connected: true` and
-   `credential_source: instance-role`) and by downloading a document.
+## 13. شرح Port Mapping
 
-**This procedure was not executed here** — no AWS credentials were available in
-this environment. Do not present it as verified.
+`-p 8000:5000` تعني **`hostPort:containerPort`**:
 
-## 18. Nginx load balancing (bonus)
+- داخل الحاوية يستمع Gunicorn على `0.0.0.0:5000` (لا `127.0.0.1`، وإلا تعذّر الوصول
+  من خارج الحاوية).
+- على الخادم يُفتح المنفذ `8000`.
+- Node 1 → `8000:5000`، Node 2 → `8001:5000`، Nginx → `80:80`.
+
+## 14. شرح AWS EC2 Deployment
+
+الدليل الكامل خطوة بخطوة في `docs/DEPLOYMENT.md`، وملخّصه:
+
+1. إنشاء Bucket (خاص) + تفعيل الحجب العام.
+2. إنشاء IAM Role بسياسة `iam/ec2-s3-least-privilege.json` + Instance Profile.
+3. إطلاق EC2 Ubuntu مع تفعيل IMDSv2 و`HttpPutResponseHopLimit=2` (لأن Docker طبقة
+   إضافية؛ بالقيمة الافتراضية 1 يفشل boto3 بـ `NoCredentialsError`).
+4. Security Group: `22` من IPك فقط، `80` (و`8000` للعرض المباشر) — لا `0.0.0.0/0` على
+   منافذ الإدارة.
+5. تثبيت Docker + Compose plugin.
+6. `git clone` ثم `.env` (bucket + token) ثم `docker compose up -d --build`.
+7. التحقق: `/api/health`، `/api/ready` (يجب `instance-role`)، ثم رفع ملف حقيقي وظهوره
+   في الـ Bucket.
+
+## 15. شرح Bully Algorithm
+
+الرسائل (كلها HTTP حقيقي بين العمليتين):
+
+| الرسالة | المعنى |
+|---|---|
+| `ELECTION` | «أعتقد أن القائد سقط، وأنا أتنافس» (يحمل priority المرسل) |
+| `OK` | «أنا أعلى أولوية، سأتنافس أنا» |
+| `COORDINATOR` | «أنا القائد الجديد لهذا term» |
+| `HEARTBEAT` | «ما زلت حياً وأنا القائد» |
+
+الخطوات:
+
+1. العقدة التي تشك في القائد ترسل `ELECTION` لكل قرين **أعلى أولوية** منها.
+2. من يستقبلها وهو أعلى يرد `OK` ويبدأ انتخاباً خاصاً به (تصعيد للأعلى).
+3. من استلم `OK` **لا** ينادِي نفسه قائداً، بل ينتظر `COORDINATOR`.
+4. العقدة الأعلى بين الأحياء لا تتلقى `OK` → تنادي نفسها قائداً وترسل `COORDINATOR`
+   للجميع مع `term` جديد.
+
+الحرّاس (Guards) التي تمنع الحالات الشاذة:
+
+- **term**: كل إعلان يحمل `term`؛ الحاكم يرفض أي `term` أقدم.
+- **إعادة تأكيد القائد الحيّ**: لو وصل `ELECTION` قديم لقائد حيّ، يعيد إعلان نفسه
+  بـ term أعلى بدل التنازل — فلا «يسرق» restart القيادة.
+- **كسر التعادل**: عند تساوي الأولوية يفوز `(priority, node_id)` الأكبر.
+- **مهلة الانتخاب**: انتخاب لم يتقارب خلال `ELECTION_TIMEOUT_SECONDS` يُعاد تشغيله.
+
+الأولوية هنا هي معرّف ثابت لكل عقدة (`NODE_PRIORITY`): Node 1 = 10، Node 2 = 20،
+لذلك القائد الطبيعي هو Node 2، وعند سقوطه يصبح Node 1 قائداً، وعند عودة Node 2
+يستعيد القيادة عبر term جديد.
+
+## 16. شرح Heartbeat
+
+حلقتان في الخلفية داخل كل عملية:
+
+- **القائد** يرسل `POST /internal/heartbeat` لكل قرين كل `HEARTBEAT_INTERVAL_SECONDS` (2s).
+- **كل عقدة** تراقب `heartbeat_age()`؛ إذا تجاوزت `FAILURE_TIMEOUT_SECONDS` (6s) وكان
+  القائد ليس هي، **تسأل القرين مرة واحدة** (`/api/node/status`) قبل إعلان الوفاة —
+  حتى لا تُسبب حزمة ضائعة انتخاباً كاذباً.
+
+ملاحظة مهمة: المهلة (6s) = 3 أضعاف الفاصل (2s) لتفادي الاهتزاز.
+
+## 17. شرح Fault Tolerance
+
+السيناريو المُثبت آلياً (`scripts/verify_cluster.py`، عمليتان حقيقيتان):
+
+| الخطوة | النتيجة المرصودة |
+|---|---|
+| تشغيل العقدتين | 2/2 نشطة |
+| تحديد القائد | Node 2 (priority 20) |
+| `SIGKILL` على القائد | توقف فوري بلا تنظيف |
+| اكتشاف السقوط | عبر Heartbeat timeout |
+| انتخاب جديد | Node 1 قائد، term أعلى |
+| استمرار الخدمة | الرفع والقائمة يعملان |
+| إعادة تشغيل Node 2 | يعود للعنقود |
+| استعادة القيادة | عبر term جديد يقبله القائد المؤقت |
+
+**Partial Failure**: شبكة تقطع رسالة واحدة لا تعني موت العقدة؛ لذلك نتحقق بالاستعلام
+المباشر قبل الانتخاب. **Split-brain** محدود لا مُلغى: مع عقدتين بلا quorum توجد نافذة
+زمنية قصيرة؛ يغلقها حارس الـ term وقاعدة إعادة التأكيد، والقيود موثّقة صريحة في
+`docs/ARCHITECTURE.md`.
+
+## 18. شرح Multithreading
+
+- Flask يُشغَّل عبر Gunicorn: `--workers 1 --threads 16`.
+- العمليات المتزامنة تشارك نفس `node_state` المحمي بـ `RLock`، لذلك عدّادات الطلبات
+  والرفعات لا تُفقد.
+- كل طلب رفع مستقل: فشل طلب (ملف غير صالح أو خطأ S3) لا يؤثر على الطلبات الأخرى.
+- الاختبارات: `tests/test_concurrency.py` + `tests/test_upload_official.py` ترسل عدة
+  رفعـات بالتوازي وتتحقق من: عدد الوثائق، تفرّد المعرّفات، سلامة البايتات، وعدم
+  وجود سجلات معلّقة.
+- لماذا لا نستخدم عمليات (workers) متعددة؟ لأن حالة الانتخاب في الذاكرة؛ التزامن من
+  الـ threads والتكرار من الحاويتين — وهذا موثّق في `Dockerfile` و`docs/ARCHITECTURE.md`.
+
+## 19. شرح Nginx
+
+`nginx/nginx.conf`:
+
+- `upstream cloudarchive_nodes` يضم `node1:5000` و`node2:5000`.
+- `least_conn` لتوزيع الطلبات على الأقل اتصالات (مناسب للرفع الكبير).
+- `max_fails=3 fail_timeout=10s` + `proxy_next_upstream` لإعادة المحاولة على العقدة
+  الأخرى عند الخطأ.
+- `client_max_body_size 26m` أعلى من حد التطبيق (25MB) حتى يُعيد Flask رد JSON مفهوماً
+  بدل صفحة HTML من Nginx.
+- `location /internal/ { return 403; }` أول قاعدة — منع وصول الإنترنت لمسارات التنسيق.
+- لا يعيد إضافة `X-Served-By` (كان ينتج `"1, 1"` مكرراً) — الرأس يمر كما هو من Flask.
+
+## 20. شرح Load Balancing
+
+- Nginx يوزّع **الطلبات**، وليس القيادة. العقدتان تخدمان دائماً؛ أي عقدة تستطيع الرد.
+- النتيجة المُثبتة (`scripts/verify_nginx.py`، Nginx حقيقي + عمليتان):
+  12 طلباً → 6 على Node 1 و6 على Node 2.
+- عند `SIGKILL` للقائد: 20/20 طلباً نجحت عبر الـ proxy من العقدة الباقية.
+- بعد إعادة تشغيل العقدة، تعود للتوزيع بعد نافذة `fail_timeout` (سلوك صحيح لـ Nginx).
+- تشغيله:
 
 ```bash
 docker compose --profile bonus up -d
-for i in 1 2 3 4; do curl -sI http://localhost/api/health | grep -i x-served-by; done
 ```
 
-Expected: alternating `node1` / `node2`.
-
-Configuration highlights (`nginx/nginx.conf`):
-
-* `upstream cloudarchive_nodes { least_conn; server node1:5000 …; server node2:5000 …; }`
-* `location /internal/ { return 403; }` — **first rule**, so node-to-node traffic
-  can never be reached from the internet;
-* `client_max_body_size 26m` — slightly above the app's 25 MB limit so Flask, not
-  Nginx, returns the JSON 413 the UI can display;
-* `proxy_next_upstream error timeout http_502 http_503` — retries the other node
-  when one is down;
-* `add_header X-Upstream-Addr …` — makes the chosen backend visible.
-
-`least_conn` is chosen over round-robin because a large upload holds a connection
-open; sending the next request to the less busy node keeps latency even.
-
-## 19. Testing and verification
+## 21. خطوات التشغيل المحلي (بدون Docker)
 
 ```bash
-python -m pytest -q            # unit + integration, no AWS calls
-python scripts/verify_cluster.py   # two real processes, real election
-./scripts/test_cluster.sh      # both, plus static checks
+cd CloudArchive-IT332-Final
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt -r requirements-dev.txt
+cp .env.example .env          # املأ S3_BUCKET و INTERNAL_TOKEN
+./scripts/start.sh            # Node1 :8000 و Node2 :8001
 ```
 
-**What the test suite covers** (9 modules)
-
-| Module | Focus |
-|---|---|
-| `test_validation.py` | Filename sanitisation, extension allow-list, size limits, ids |
-| `test_s3.py` | Key layout, verify-on-read, presign disposition, error classification |
-| `test_upload.py` | 201 path, 400/413/415/503, rollback on mismatch, presign-failure-still-201 |
-| `test_documents.py` | List, search, filters, detail, link, delete, stats, 403 vs 503 |
-| `test_election.py` | Escalation, OK/NO, term guards, tie-break, stale re-assert, settle race |
-| `test_heartbeat.py` | Timeout election, false-positive guard, stalled recovery, boot sync |
-| `test_concurrency.py` | 8 parallel uploads, unique keys, concurrent upload/delete consistency |
-| `test_security_config.py` | Config validation, production fail-fast, no credentials, `/internal/` guard |
-| `test_integration.py` | Full lifecycle, all five views, monitoring, seed, outage behaviour |
-
-The suite replaces only the S3 transport with an in-memory implementation; all
-application logic, routing, validation and rollback paths are the real ones.
-Tests never contact AWS.
-
-**Cluster verification** — `scripts/verify_cluster.py` starts `run.py` twice as
-separate OS processes on 8101/8102, waits for consensus, sends `SIGKILL` to the
-leader, and asserts the takeover and the rejoin. It prints one `PASS`/`FAIL` line
-per property and exits non-zero on any failure, so its output can be quoted
-directly.
-
-**What is NOT verified here**
-
-| Item | Reason |
-|---|---|
-| `docker build` / `docker compose up` | Docker is not installed in this environment |
-| Two-container networking and health checks | Same |
-| Nginx runtime balancing | Nginx is not installed; only the configuration was reviewed |
-| Live S3 upload / download | No AWS credentials |
-| IAM role and IMDSv2 behaviour | Requires a real EC2 instance |
-| EC2 deployment | Same |
-
-The configuration files for all of these are complete and internally consistent,
-but "written and reviewed" is not "executed", and this document says so.
-
-## 20. Team distribution (3 students)
-
-A defensible split with no overlap and no passenger. Adjust names before
-submission; the work packages are what matter.
-
-| Student | Role | Deliverables |
-|---|---|---|
-| **Student 1** | Storage & backend | `app/services/s3_service.py`, `app/services/document_service.py`, `app/routes/upload.py`, `app/routes/documents.py`, `iam/*`, upload verification and rollback |
-| **Student 2** | Distributed systems | `app/distributed/node.py`, `bully.py`, `heartbeat.py`, `leader_manager.py`, `app/routes/monitoring.py`, `scripts/verify_cluster.py` |
-| **Student 3** | Platform, UI & QA | `Dockerfile`, `docker-compose.yml`, `nginx/nginx.conf`, `app/templates`, `app/static`, `tests/*`, `scripts/*`, README and demo |
-
-Shared responsibilities: code review of each other's modules before merging, and
-each student must be able to explain the *whole* system, not only their part —
-the oral exam questions in `docs/ORAL_EXAM.md` are not partitioned by role.
-
-## 21. Cleanup
-
-`scripts/cleanup.sh` removes the resources this project creates. It is
-deliberately awkward to run because it deletes real data:
+للتحقق من المنطق الموزّع دون أي حساب AWS:
 
 ```bash
-./scripts/cleanup.sh --dry-run   # show the plan, change nothing
-./scripts/cleanup.sh             # interactive; every step needs confirmation
+python scripts/verify_cluster.py     # عمليتان حقيقيتان + SIGKILL
+python scripts/verify_upload_s3.py   # رفع حقيقي إلى S3 API محلي
+python scripts/verify_nginx.py       # Nginx حقيقي + عقدتان
 ```
 
-Guards:
+## 22. خطوات تشغيل Docker
 
-1. It calls `aws sts get-caller-identity` first and prints the account and ARN; if
-   identity cannot be determined it **refuses to continue**.
-2. Instance ids must match `i-[0-9a-f]{8,17}` **and** carry a `Name` tag containing
-   `cloudarchive`; anything else is refused.
-3. The bucket name must be **re-typed** by hand.
-4. Versioned buckets are purged with `list_object_versions` +
-   `delete_objects`, because `aws s3 rm` leaves delete markers behind and the
-   bucket then cannot be deleted.
-5. The final destructive step requires the literal word `yes`.
+```bash
+cp .env.example .env
+# .env: S3_BUCKET=...  INTERNAL_TOKEN=$(python3 -c "import secrets;print(secrets.token_urlsafe(48))")
+docker compose config         # التحقق من الصياغة
+docker compose up -d --build  # العقدتان
+docker compose ps             # كلتاهما healthy
+docker compose --profile bonus up -d   # Nginx (بونص)
+```
 
-Manual checklist if you prefer the console:
+للإيقاف: `docker compose down`.
 
-- [ ] `docker compose down --remove-orphans`
-- [ ] Terminate the EC2 instance
-- [ ] Empty the bucket (including versions) and delete it
-- [ ] `aws iam delete-role-policy --role-name CloudArchiveEC2Role --policy-name CloudArchiveS3LeastPrivilege`
-- [ ] Delete the role if nothing else uses it
-- [ ] Remove the security group and any key pair created for this project
-- [ ] Confirm in Billing that no instance or bucket remains
+## 23. خطوات النشر على EC2
 
-## 22. Known limitations
+راجع §14 و`docs/DEPLOYMENT.md` (خطوات Ubuntu، Docker، Security Groups،
+`HttpPutResponseHopLimit=2`، التحقق من S3 ومن الدور). أوامر التحقق بعد النشر:
 
-1. **Split-brain is bounded, not eliminated** — two nodes give no quorum; see
-   section 9 for the exact window and why a third node would be required.
-2. **Single worker per container by design** — horizontal scale by adding nodes,
-   not workers, because election state is in-process.
-3. **No document update/versioning** — the API is create, read, delete.
-4. **Metadata listing reads every record** — fine for a course-scale archive;
-   at thousands of documents this should move to an index (DynamoDB or S3
-   Inventory).
-5. **`/internal/*` relies on a shared token and a private-source check** — it is
-   not mTLS. Adequate inside one Docker network; TLS would be required across
-   hosts.
-6. **Presigned links expire after 15 minutes** — by design; the UI mints a fresh
-   one on each click.
-7. **Verification gaps** — Docker, Nginx runtime, live S3, IAM and EC2 were not
-   executed in this environment. See the table in section 19 and
-   `docs/COMPLIANCE.md`.
+```bash
+curl -s http://<EC2-IP>/api/ready | python3 -m json.tool
+curl -s http://<EC2-IP>/api/cluster/status | python3 -m json.tool
+docker compose logs --tail=40 node1
+```
+
+## 24. خطوات الاختبار
+
+```bash
+# 1) الاختبارات (لا تتصل بـ AWS)
+pytest -q
+
+# 2) منطق موزّع حقيقي
+python scripts/verify_cluster.py
+
+# 3) تكامل boto3 ↔ S3 (خادم S3 محلي)
+python scripts/verify_upload_s3.py
+
+# 4) Load Balancing (Nginx حقيقي)
+python scripts/verify_nginx.py
+
+# 5) فحص ملفات النشر (Dockerfile/Compose/Nginx/IAM)
+python scripts/validate_deployment.py
+
+# الكل بأمر واحد
+./scripts/test_cluster.sh
+```
+
+الاختبارات الآلية لا تثبت عمل AWS الحقيقي؛ راجع §29 و`FINAL_AUDIT_REPORT.md` لتمييز
+ما تم التحقق منه فعلياً عمّا يحتاج EC2 وحساب AWS.
+
+## 25. أمثلة على API Requests
+
+```bash
+# رفع (المسار الرسمي)
+curl -F "file=@invoice.pdf" -F "category=Invoices" http://localhost:8000/upload
+
+# رفع (مسار الواجهة)
+curl -F "file=@invoice.pdf" http://localhost:8000/api/upload
+
+# قائمة وبحث
+curl "http://localhost:8000/api/documents?q=invoice&category=Invoices"
+
+# رابط تنزيل موقّع
+curl "http://localhost:8000/api/documents/doc_9f3c1a77b204/link?disposition=attachment"
+
+# حالة العنقود والقائد
+curl http://localhost:8000/api/cluster/status
+curl http://localhost:8000/api/leader
+
+# انتخابات يدوية (للعرض)
+curl -X POST http://localhost:8000/api/election/start
+```
+
+## 26. أمثلة على Responses
+
+نجاح `POST /upload` (200):
+
+```json
+{
+  "success": true,
+  "message": "Document uploaded successfully",
+  "url": "https://bucket.s3.amazonaws.com/documents/doc_9f3c1a77b204/invoice.pdf?X-Amz-Signature=...",
+  "url_available": true,
+  "document": {
+    "id": "doc_9f3c1a77b204",
+    "filename": "invoice.pdf",
+    "name": "invoice.pdf",
+    "category": "Invoices",
+    "size_bytes": 284133,
+    "storage": "AWS S3",
+    "bucket": "cloudarchive-it332-xxxx",
+    "object_key": "documents/doc_9f3c1a77b204/invoice.pdf",
+    "etag": "9b2cf5a1e0...",
+    "encryption": "AES256",
+    "uploaded_by_node": "1",
+    "served_by": "1"
+  },
+  "verification": "head_object metadata matched the uploaded byte count",
+  "elapsed_ms": 812
+}
+```
+
+فشل `POST /upload` (400):
+
+```json
+{"success": false, "error": "validation_failed", "code": "unsupported_file_type",
+ "message": "Unsupported file type '.exe'. Allowed: .csv, .doc, ..."}
+```
+
+فشل S3 (503):
+
+```json
+{"success": false, "error": "storage_unavailable", "reason": "access_denied",
+ "message": "The instance role is not allowed to use this bucket; check the IAM policy."}
+```
+
+`GET /api/leader`:
+
+```json
+{"leader_id": "2", "leader_priority": 20, "term": 7,
+ "is_local_node": false, "election_state": "stable", "node_id": "1", "priority": 10}
+```
+
+## 27. كيفية إيقاف وتشغيل العقد
+
+```bash
+# إيقاف عقدة واحدة: أوقف القائد فقط وأثبت Fault Tolerance
+docker compose stop node2
+docker compose logs -f node1        # ELECTION / COORDINATOR
+curl http://localhost:8000/api/leader
+
+# إعادتها
+docker compose start node2
+curl http://localhost:8001/api/leader
+
+# إيقاف كل شيء
+docker compose down
+```
+
+بدون Docker: `./scripts/start.sh` ثم `pkill -f "python3 run.py"`.
+
+## 28. كيفية التحقق من S3
+
+```bash
+# 1) الحاوية ترى الـ bucket والدور
+docker compose exec node1 curl -s http://127.0.0.1:5000/api/ready
+
+# 2) رفع ملف ثم إثبات مستقل بمعرّف الوثيقة
+DOC_ID=$(curl -s -F "file=@report.pdf" http://localhost:8000/upload \
+         | python3 -c "import sys,json;print(json.load(sys.stdin)['document']['id'])")
+curl -s "http://localhost:8000/api/admin/check/$DOC_ID"
+
+# 3) من خارج التطبيق تماماً
+aws s3 ls s3://$S3_BUCKET/documents/ --recursive --human-readable
+aws s3api head-object --bucket $S3_BUCKET --key "documents/$DOC_ID/report.pdf"
+```
+
+يجب أن يعيد `/api/admin/check` الحقل `size_matches: true`، وأن يظهر الكائن في
+`aws s3 ls` — هذا إثبات مستقل عن رد التطبيق نفسه.
+
+## 29. كيفية تنظيف موارد AWS
+
+بعد المناقشة فقط (لتجنّب الرسوم): `CLEANUP.md` يشرح الخطوات، والسكربت
+`scripts/cleanup.sh` ينفّذها بحمايات (تحقق من الهوية، من صيغة `i-...`، من وسم
+`Name=cloudarchive`، إعادة كتابة اسم البكت يدوياً، وطلب كلمة `yes`).
+**لا يُنفَّذ أي حذف تلقائياً، ولا بدونه موافقة صريحة.**
+
+```bash
+./scripts/cleanup.sh --dry-run   # ماذا سيحدث فقط
+./scripts/cleanup.sh             # تفاعلي بحمايات
+```
+
+---
+
+## 20. Team Roles and Responsibilities
+
+توزيع عادل بين ثلاثة طلاب، وكل طالب قادر على شرح الجزء الذي بيده:
+
+| الطالب | المسؤولية الأساسية | الملفات | ما يجب أن يشرحه |
+|---|---|---|---|
+| **Student 1** — Flask / Upload / S3 | خدمة الرفع، التحقق من الملفات، تكامل boto3، سياسة IAM | `app/routes/upload.py`, `app/services/s3_service.py`, `app/services/document_service.py`, `app/utils/validators.py`, `iam/*` | مسار `/upload` خطوة بخطوة، لماذا `head_object` بعد الرفع، معنى Presigned URL، لماذا لا نكتب مفاتيح، Least Privilege |
+| **Student 2** — Docker / EC2 / Nginx | الحاوية، النشر على Ubuntu، Security Groups، توزيع الأحمال | `Dockerfile`, `docker-compose.yml`, `nginx/nginx.conf`, `scripts/start.sh`, `docs/DEPLOYMENT.md` | لماذا `-p 8000:5000`، لماذا `0.0.0.0`، لماذا worker واحد، `least_conn` و`fail_timeout`، `HttpPutResponseHopLimit=2` |
+| **Student 3** — Bully / Heartbeat / Testing | الانتخاب، مراقبة الحياة، تجاوز الفشل، الاختبارات | `app/distributed/*`, `tests/*`, `scripts/verify_cluster.py`, `scripts/verify_nginx.py` | رسائل Bully والـ term، لماذا نسأل القرين قبل إعلان الوفاة، Split-brain، سيناريو `SIGKILL` |
+
+مشاركة جماعية: كتابة `DEMO_GUIDE.md` و`ORAL_QA.md` والتدريب على العرض يقوم بها الثلاثة،
+وكل طالب يشغّل السيناريو الخاص به في العرض الحي.
 
 ---
 
 ## Quick reference
 
-| Task | Command |
+| الأمر | الغرض |
 |---|---|
-| Run tests | `python -m pytest -q` |
-| Prove the cluster | `python scripts/verify_cluster.py` |
-| Full check | `./scripts/test_cluster.sh` |
-| Run two local nodes | `./scripts/start.sh` |
-| Run containers | `docker compose up -d --build` |
-| Add load balancer | `docker compose --profile bonus up -d` |
-| Render IAM policy | `./iam/render-policy.sh <bucket-name>` |
-| Cleanup | `./scripts/cleanup.sh` |
+| `pytest -q` | حزمة الاختبارات |
+| `python scripts/verify_cluster.py` | انتخابات + Heartbeat + فشل حقيقي |
+| `python scripts/verify_upload_s3.py` | رفع حقيقي إلى S3 API |
+| `python scripts/verify_nginx.py` | توزيع أحمال بـ Nginx حقيقي |
+| `python scripts/validate_deployment.py` | فحص Dockerfile/Compose/Nginx/IAM |
+| `./scripts/test_cluster.sh` | كل ما سبق |
+| `docker compose up -d --build` | تشغيل العقدتين |
+| `docker compose --profile bonus up -d` | إضافة Nginx |

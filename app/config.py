@@ -81,6 +81,11 @@ class Config:
 
     S3_BUCKET = os.environ.get("S3_BUCKET", "")
     S3_REGION = os.environ.get("AWS_REGION", "us-east-1")
+    # Optional override for local verification against an S3-compatible server
+    # (see scripts/verify_upload_s3.py). Empty in every real deployment, where
+    # boto3 must resolve the genuine AWS endpoint. Production refuses to boot
+    # with it set, so a misconfiguration cannot silently redirect stored files.
+    S3_ENDPOINT_URL = os.environ.get("S3_ENDPOINT_URL", "").strip()
     DOC_PREFIX = os.environ.get("S3_DOC_PREFIX", "documents/")
     META_PREFIX = os.environ.get("S3_META_PREFIX", "meta/")
 
@@ -143,6 +148,12 @@ class Config:
             problems.append(
                 "INTERNAL_TOKEN is empty — /internal/* endpoints would be reachable by any "
                 "process on the Docker network"
+            )
+
+        if cls.is_production() and cls.S3_ENDPOINT_URL:
+            problems.append(
+                "S3_ENDPOINT_URL is set — that override exists only for local "
+                "verification and would redirect real uploads away from AWS"
             )
 
         if cls.is_production() and cls.token_is_weak():

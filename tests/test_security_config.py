@@ -165,11 +165,25 @@ def test_no_aws_secret_access_key_assignment_is_committed():
 
 
 def test_s3_client_is_created_without_explicit_credentials():
-    """The instance role only works if the code never passes static keys."""
+    """The instance role only works if the code never passes static keys.
+
+    Asserting the absence of the identifier text would also fail on prose that
+    merely mentions it, so this checks what actually reaches boto3: no keyword
+    assignment of an access key, and both clients built from one shared kwargs
+    helper that can only contribute a region and an endpoint.
+    """
     source = (ROOT / "app" / "services" / "s3_service.py").read_text(encoding="utf-8")
-    assert "aws_access_key_id" not in source
-    assert "aws_secret_access_key" not in source
-    assert 'boto3.client("s3", region_name=Config.S3_REGION)' in source
+
+    credential_kwargs = re.compile(r"aws_(access_key_id|secret_access_key)\s*=")
+    assert credential_kwargs.search(source) is None
+    assert "session_token" not in source
+
+    assert 'boto3.client("s3", **_client_kwargs())' in source
+    assert 'boto3.client("sts", **_client_kwargs())' in source
+
+    helper = source.split("def _client_kwargs()", 1)[1].split("class S3Service", 1)[0]
+    assert 'kwargs: dict = {"region_name": Config.S3_REGION}' in helper
+    assert helper.count("kwargs[") == 1, "only endpoint_url may be added on top of the region"
 
 
 def test_environment_file_is_ignored_by_git():

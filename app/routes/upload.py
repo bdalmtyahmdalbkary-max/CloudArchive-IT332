@@ -1,4 +1,18 @@
-"""POST /api/upload — validated, threaded upload into S3 with metadata proof.
+"""Upload endpoints: the official ``POST /upload`` and the UI alias ``POST /api/upload``.
+
+Both endpoints run exactly the same storage pipeline — validate, stream to S3,
+read the object back, write the metadata record — so a document uploaded through
+either path is identical in the bucket and visible from both nodes.
+
+They differ only in their HTTP contract, and that difference is deliberate:
+
+* ``POST /upload``      is the endpoint named by the assignment. It returns
+  ``200`` on success and ``400`` for *any* invalid request (missing file, wrong
+  extension, empty file, oversized file), with a precise ``code`` field so the
+  caller still knows what failed.
+* ``POST /api/upload``  is what the web interface calls. It keeps the more
+  precise REST semantics used by the UI and the test suite (``201`` created,
+  ``413`` too large, ``415`` unsupported type).
 
 The upload is complete when the object is verified in S3 and its metadata record
 is written. Everything after that (the presigned link) is best-effort: a failure
@@ -34,6 +48,21 @@ _STORAGE_MESSAGES = {
     REASON_ACCESS_DENIED: "The instance role is not allowed to use this bucket; check the IAM policy.",
 }
 
+# Maps a precise validator status onto the coarse code reported by /upload.
+_VALIDATION_CODES = {
+    400: "invalid_request",
+    413: "file_too_large",
+    415: "unsupported_file_type",
+}
+
+
+def _measure(incoming) -> int:
+    """Return the payload's byte count without trusting Content-Length."""
+    incoming.stream.seek(0, 2)
+    size_bytes = incoming.stream.tell()
+    incoming.stream.seek(0)
+    return size_bytes
+
 
 def _storage_failure(exc: StorageUnavailable, action: str):
     """Log the real cause and return a safe response body."""
@@ -53,9 +82,28 @@ def _storage_failure(exc: StorageUnavailable, action: str):
     )
 
 
-@upload_bp.post("/api/upload")
-def upload_document():
-    """Accept multipart form-data under the field name ``file``."""
+def _validation_failure(exc: ValidationError, official_contract: bool):
+    """Return 400 on /upload, the precise 400/413/415 on /api/upload."""
+    status = 400 if official_contract else exc.status_code
+    body = {
+        "success": False,
+        "error": "validation_failed",
+        "code": _VALIDATION_CODES.get(exc.status_code, "invalid_request"),
+        "message": exc.message,
+    }
+    return jsonify(body), status
+
+
+def _safe_link(doc_id: str) -> dict:
+    """Mint the access URL; a presign problem must not fail a stored upload."""
+    try:
+        return document_service.access_url(doc_id, disposition="inline")
+    except Exception as exc:  # noqa: BLE001 - the bytes are already stored
+        logger.warning("Could not mint a link for %s: %s", doc_id, exc)
+        return {"url": None, "available": False, "reason": "unknown", "document": None}
+
+
+def _store(official_contract: bool):
     incoming = request.files.get("file")
     if incoming is None:
         return (
@@ -63,16 +111,14 @@ def upload_document():
                 {
                     "success": False,
                     "error": "missing_file",
+                    "code": "missing_file",
                     "message": "Send a multipart field named 'file'.",
                 }
             ),
             400,
         )
 
-    # Measure the payload instead of trusting Content-Length.
-    incoming.stream.seek(0, 2)
-    size_bytes = incoming.stream.tell()
-    incoming.stream.seek(0)
+    size_bytes = _measure(incoming)
 
     try:
         safe_name, content_type, extension = validate_upload(
@@ -80,10 +126,7 @@ def upload_document():
         )
     except ValidationError as exc:
         logger.info("Rejected upload '%s': %s", incoming.filename, exc.message)
-        return (
-            jsonify({"success": False, "error": "validation_failed", "message": exc.message}),
-            exc.status_code,
-        )
+        return _validation_failure(exc, official_contract)
 
     started = time.time()
     try:
@@ -99,10 +142,7 @@ def upload_document():
             node_id=node_state.node_id(),
         )
     except ValidationError as exc:
-        return (
-            jsonify({"success": False, "error": "validation_failed", "message": exc.message}),
-            exc.status_code,
-        )
+        return _validation_failure(exc, official_contract)
     except StorageUnavailable as exc:
         return _storage_failure(exc, "Upload")
     except DocumentNotFound as exc:
@@ -120,13 +160,16 @@ def upload_document():
 
     node_state.count_upload()
 
-    # Best-effort link: the document is stored, so a presign failure is a warning.
-    link = document_service.access_url(record["id"], disposition="inline")
+    link = _safe_link(record["id"])
     elapsed_ms = int((time.time() - started) * 1000)
 
     body = {
         "success": True,
         "message": "Document uploaded successfully",
+        # The assignment asks for the file link in the upload response; it is
+        # surfaced at the top level as well as inside the document record.
+        "url": link["url"],
+        "url_available": link["available"],
         "document": {
             "id": record["id"],
             "filename": record["filename"],
@@ -155,10 +198,27 @@ def upload_document():
         body["warning"] = "Document stored, but the access link could not be generated yet."
 
     logger.info(
-        "Uploaded %s (%s bytes) as %s on node %s",
+        "Uploaded %s (%s bytes) as %s on node %s via %s",
         record["filename"],
         record["size_bytes"],
         record["id"],
         node_state.node_id(),
+        request.path,
     )
-    return jsonify(body), 201
+    return jsonify(body), 200 if official_contract else 201
+
+
+@upload_bp.post("/upload")
+def upload_official():
+    """Official endpoint required by the assignment: 200 on success, 400 on bad input."""
+    return _store(official_contract=True)
+
+
+@upload_bp.post("/api/upload")
+def upload_document():
+    """UI endpoint (kept so existing pages and clients keep working).
+
+    Accepts the same multipart form-data under the field name ``file`` and
+    returns ``201`` because a new document resource was created.
+    """
+    return _store(official_contract=False)

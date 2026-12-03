@@ -78,7 +78,9 @@ the key layout and the "verify before success" rule are enforced in one place.
 
 ## 5. Upload path
 
-1. `POST /api/upload` validates filename, extension and measured byte size.
+1. `POST /upload` (official contract, 200/400) and `POST /api/upload`
+   (application contract, 201/400/413/415) both enter the same service
+   function, which validates filename, extension and measured byte size.
 2. `DocumentService.create` generates `doc_<12 hex>` and uploads to
    `documents/<doc_id>/<safe name>` with AES-256 server-side encryption.
 3. `head_object` re-reads the stored object and compares `ContentLength` with the

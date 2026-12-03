@@ -216,12 +216,18 @@ class NodeState:
             return list(self._messages)[:limit]
 
     def count_request(self) -> None:
+        """Count one handled API request (called from ``before_request``)."""
         with self._lock:
             self._request_count += 1
 
     def count_upload(self) -> None:
+        """Count one successful upload.
+
+        Only the upload counter moves here: the request itself has already been
+        counted by ``before_request``, and incrementing both made the monitoring
+        page report two requests per upload.
+        """
         with self._lock:
-            self._request_count += 1
             self._upload_count += 1
 
     def counters(self) -> dict:

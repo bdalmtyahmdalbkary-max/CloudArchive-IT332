@@ -1,4 +1,16 @@
-# CloudArchive — Audit Report
+# CloudArchive — Audit Report (historical snapshot)
+
+> **Superseded.** Read `FINAL_AUDIT_REPORT.md` at the repository root for the
+> final defect list and requirement table. Two facts in the environment table
+> below changed after this snapshot was written:
+>
+> * **Nginx** *is* installed in the review environment (`/usr/sbin/nginx`). The
+>   real binary now runs against two live nodes in `scripts/verify_nginx.py`
+>   (18/18 checks, including SIGKILL failover and upstream rejoin).
+> * The suite has grown to **199 tests** after `tests/test_upload_official.py`
+>   was added for the official `/upload` contract.
+>
+> Docker and AWS remained unavailable, so those rows are unchanged.
 
 A record of what was executed, what it proved, and what defects were found. This
 document exists because a claim of correctness is worth nothing without the

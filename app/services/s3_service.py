@@ -91,13 +91,25 @@ def classify(exc: BaseException) -> str:
     return REASON_UNKNOWN
 
 
+def _client_kwargs() -> dict:
+    """Arguments shared by the S3 and STS clients.
+
+    No static access-key or secret-key argument is ever passed: boto3's default
+    provider chain is exactly what lets the EC2 instance role supply rotating
+    credentials. The only optional key is ``endpoint_url``, used by the local
+    S3-compatible verification server and rejected in production.
+    """
+    kwargs: dict = {"region_name": Config.S3_REGION}
+    if Config.S3_ENDPOINT_URL:
+        kwargs["endpoint_url"] = Config.S3_ENDPOINT_URL
+    return kwargs
+
+
 class S3Service:
     def __init__(self) -> None:
         self.bucket = Config.S3_BUCKET
         try:
-            # No access_key / secret_key arguments on purpose: the default
-            # provider chain is what makes the EC2 instance role work.
-            self._client = boto3.client("s3", region_name=Config.S3_REGION)
+            self._client = boto3.client("s3", **_client_kwargs())
         except Exception as exc:  # noqa: BLE001
             raise StorageUnavailable(classify(exc), f"cannot create S3 client: {exc}") from exc
 
@@ -251,7 +263,7 @@ class S3Service:
             }
 
         try:
-            identity = boto3.client("sts", region_name=Config.S3_REGION).get_caller_identity()
+            identity = boto3.client("sts", **_client_kwargs()).get_caller_identity()
             arn = identity.get("Arn", "")
             source = "instance-role" if ":assumed-role/" in arn else "provider-chain"
         except (BotoCoreError, ClientError):

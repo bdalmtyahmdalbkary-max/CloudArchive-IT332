@@ -86,15 +86,19 @@ def create_app(config: type[Config] = Config) -> Flask:
     @app.errorhandler(413)
     def too_large(_error):
         limit_mb = config.MAX_CONTENT_LENGTH // (1024 * 1024)
+        # The official /upload endpoint reports every invalid request as 400,
+        # so the oversized case is normalised there instead of leaking 413.
+        official = request.path == "/upload"
         return (
             jsonify(
                 {
                     "success": False,
                     "error": "payload_too_large",
+                    "code": "file_too_large",
                     "message": f"File exceeds the {limit_mb} MB limit.",
                 }
             ),
-            413,
+            400 if official else 413,
         )
 
     @app.errorhandler(404)
@@ -130,8 +134,9 @@ def create_app(config: type[Config] = Config) -> Flask:
     @app.before_request
     def count_request():
         # Every API call is counted for the monitoring page; page loads are not,
-        # so the number reflects real work rather than dashboard polling.
-        if request.path.startswith("/api/"):
+        # so the number reflects real work rather than dashboard polling. The
+        # official /upload endpoint is an API surface too, even without the prefix.
+        if request.path.startswith("/api/") or request.path == "/upload":
             node_state.count_request()
 
     @app.after_request

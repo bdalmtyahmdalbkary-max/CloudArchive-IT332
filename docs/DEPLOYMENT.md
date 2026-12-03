@@ -271,7 +271,12 @@ curl -s -o /dev/null -w "%{http_code}\n" -X POST http://localhost/internal/heart
 ## 7. Prove S3 storage end to end
 
 ```bash
-# 1. Upload
+# 1. Upload — official route (200 on success, 400 on rejection)
+curl -s -o /dev/null -w "%{http_code}\n" -F "file=@README.md" \
+  http://localhost:8000/upload
+# must print 200; the JSON body carries file_id, s3_key and a presigned url
+
+# 1b. The application route, which keeps the richer metadata and 201
 DOC=$(curl -s -F "file=@README.md" -F "name=Deployment proof" \
   -F "category=Reports" http://localhost:8000/api/upload)
 echo "$DOC" | python3 -m json.tool

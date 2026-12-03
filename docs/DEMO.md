@@ -1,4 +1,8 @@
-# CloudArchive — Demonstration Script
+# CloudArchive — Demonstration Script (historical snapshot)
+
+> **Superseded by `DEMO_GUIDE.md`** at the repository root, which is the script to
+> use on the day: it adds the official `POST /upload` step, a timing plan, and a
+> no-AWS fallback path. This longer version is kept as background reading.
 
 A 10–12 minute demonstration with no dead air and no unproven claim. Every step
 names what the audience should see, and what to say if a step fails.

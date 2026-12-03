@@ -2,11 +2,23 @@
 # ---------------------------------------------------------------------------
 # Full test entry point.
 #
-#   ./scripts/test_cluster.sh            # unit tests + real two-process cluster
-#   ./scripts/test_cluster.sh --fast     # unit tests only
+#   ./scripts/test_cluster.sh            # every stage that can run locally
+#   ./scripts/test_cluster.sh --fast     # unit tests + static checks only
 #
-# Exit code is non-zero if any stage fails. Output is written to be quotable in
-# the report: each stage prints exactly what it proved.
+# Stages:
+#   1. pytest                        — unit / integration tests (199 tests, no AWS)
+#   2. static checks                 — compose, nginx guard, secret scan, nginx -t
+#   3. verify_cluster.py             — two real OS processes, Bully, crash, rejoin
+#   4. verify_upload_s3.py           — real S3 protocol against moto, then Flask
+#   5. verify_nginx.py               — real nginx in front of two nodes, failover
+#   6. validate_deployment.py        — Dockerfile / compose / IAM / config guards
+#
+# Exit code is non-zero if any stage fails. Each stage prints exactly what it
+# proved, so the output can be quoted directly in the audit report.
+#
+# Still NOT covered here (needs AWS or a Docker daemon):
+#   live S3 upload against the real bucket, IAM role assumption on EC2,
+#   container networking, and Nginx inside the compose network.
 # ---------------------------------------------------------------------------
 set -euo pipefail
 
@@ -76,13 +88,26 @@ fi
 echo
 
 if [[ "$FAST" == "1" ]]; then
-  echo "Fast mode: skipping the two-process cluster test."
+  echo "Fast mode: skipping the runtime verification stages."
   exit 0
 fi
 
 echo "== 3. Real two-process cluster: election, crash, recovery =="
 "$PYTHON" scripts/verify_cluster.py
 echo
+
+echo "== 4. Real S3 protocol end to end: /upload, verify, presigned download =="
+"$PYTHON" scripts/verify_upload_s3.py
+echo
+
+echo "== 5. Real Nginx load balancing: distribution, failover, rejoin =="
+"$PYTHON" scripts/verify_nginx.py
+echo
+
+echo "== 6. Deployment artifacts: Dockerfile, compose, IAM, config guards =="
+"$PYTHON" scripts/validate_deployment.py
+echo
+
 echo "All executed checks passed."
 echo "Not covered here (requires AWS/Docker): live S3 upload, IAM role,"
-echo "container networking and Nginx runtime balancing."
+echo "container networking and Nginx runtime balancing inside compose."

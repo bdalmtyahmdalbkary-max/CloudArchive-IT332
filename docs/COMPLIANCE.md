@@ -1,4 +1,10 @@
-# CloudArchive — Final Compliance Table
+# CloudArchive — Compliance Table (historical snapshot)
+
+> **Superseded.** The authoritative, up-to-date compliance record is
+> `FINAL_AUDIT_REPORT.md` at the repository root. This file is kept because it
+> documents the state *before* the official `/upload` route was added and before
+> Nginx was executed for real; its numbers are therefore pessimistic. Where the
+> two disagree, `FINAL_AUDIT_REPORT.md` wins.
 
 **Status vocabulary used in this document**
 

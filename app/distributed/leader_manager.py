@@ -115,7 +115,7 @@ def cluster_view() -> dict:
         "availability_percent": round((reachable / total) * 100, 1) if total else 100.0,
         "watchdog_running": heartbeat_service.running(),
         "nodes": nodes,
-        "messages": snapshot["messages"] if "messages" in snapshot else node_state.messages(20),
+        "messages": node_state.messages(20),
         "counters": snapshot["counters"],
     }
 
