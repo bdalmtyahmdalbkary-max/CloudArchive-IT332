@@ -1,11 +1,20 @@
-# CloudArchive runtime dependencies
+# CloudArchive runtime dependencies.
+# Install:  pip install -r requirements.txt
+#
 # Flask serves the REST API and the server-rendered UI shell.
 Flask==3.0.3
+# Werkzeug is pulled in by Flask, but pinning it keeps the WSGI stack reproducible.
+Werkzeug==3.0.3
 # Gunicorn runs the WSGI app in the container (1 worker x N threads by design).
 gunicorn==22.0.0
 # boto3 talks to S3 using the EC2 instance IAM role (no static keys).
 boto3==1.34.162
+# botocore is a boto3 dependency; pinned so the exception hierarchy stays stable.
+botocore==1.34.162
 # requests powers the inter-node Bully-election and heartbeat HTTP calls.
 requests==2.32.3
 # python-dotenv loads local .env files during development only.
 python-dotenv==1.0.1
+# PyYAML parses docker-compose.yml in scripts/validate_deployment.py, which is
+# part of the delivery check rather than the request path.
+PyYAML==6.0.2

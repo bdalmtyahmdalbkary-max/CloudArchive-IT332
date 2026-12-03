@@ -1,20 +1,29 @@
-"""CloudArchive Flask application factory."""
+"""CloudArchive Flask application factory.
+
+Flask and the route modules are imported *inside* the factory rather than at
+module import time. That keeps ``app.settings`` importable in an environment
+without Flask (or boto3, or requests), which is what lets
+``scripts/validate_deployment.py`` prove that a production environment is
+rejected without depending on the web stack being installed.
+"""
 
 import os
 
-from flask import Flask, jsonify, render_template, request
 
-from app.config import Config
-from app.distributed import leader_manager
-from app.distributed.heartbeat import heartbeat_service
-from app.distributed.node import node_state
-from app.routes.documents import documents_bp
-from app.routes.monitoring import monitoring_bp
-from app.routes.upload import upload_bp
-from app.utils.logger import setup_logging
+def create_app(config=None):
+    from flask import Flask, jsonify, render_template, request
 
+    from app.config import Config
+    from app.distributed import leader_manager
+    from app.distributed.heartbeat import heartbeat_service
+    from app.distributed.node import node_state
+    from app.routes.documents import documents_bp
+    from app.routes.monitoring import monitoring_bp
+    from app.routes.upload import upload_bp
+    from app.utils.logger import setup_logging
 
-def create_app(config: type[Config] = Config) -> Flask:
+    config = config or Config
+
     app = Flask(__name__, template_folder="templates", static_folder="static")
     app.config.from_object(config)
     app.config["MAX_CONTENT_LENGTH"] = config.MAX_CONTENT_LENGTH

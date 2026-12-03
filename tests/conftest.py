@@ -233,6 +233,7 @@ def make_config(**overrides) -> type[Config]:
         "DOC_PREFIX": "documents/",
         "META_PREFIX": "meta/",
         "INTERNAL_TOKEN": TEST_TOKEN,
+        "ADMIN_TOKEN": TEST_TOKEN,
         "HEARTBEAT_INTERVAL": 1,
         "FAILURE_TIMEOUT": 2,
         "ELECTION_TIMEOUT": 3,
@@ -309,3 +310,9 @@ def two_node(s3, monkeypatch):
 @pytest.fixture
 def auth_headers():
     return {"X-Internal-Token": TEST_TOKEN}
+
+
+@pytest.fixture
+def admin_headers():
+    """Operator credential for /api/admin/* and the manual election."""
+    return {"X-Admin-Token": TEST_TOKEN}

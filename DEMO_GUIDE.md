@@ -17,7 +17,10 @@
 cd ~/CloudArchive-IT332-Final
 
 # 2) التأكد من الإعدادات (بكت خاص + توكن قوي)
-grep -E "^(S3_BUCKET|INTERNAL_TOKEN|AWS_REGION)=" .env
+grep -E "^(S3_BUCKET|INTERNAL_TOKEN|ADMIN_TOKEN|AWS_REGION)=" .env
+#    ADMIN_TOKEN اختياري: إن كان فارغاً يستخدم التطبيق INTERNAL_TOKEN نفسه
+export ADMIN_TOKEN="$(grep -E '^ADMIN_TOKEN=' .env | cut -d= -f2-)"
+export ADMIN_TOKEN="${ADMIN_TOKEN:-$(grep -E '^INTERNAL_TOKEN=' .env | cut -d= -f2-)}"
 
 # 3) تشغيل العقدتين + الوكيل
 docker compose up -d --build
@@ -144,7 +147,8 @@ aws s3api head-object --bucket "$S3_BUCKET" --key "documents/$DOC_ID/demo-report
 #     يظهر الملف بحجمه وتاريخ رفعه
 
 # (ج) فحص مستقل داخل التطبيق (يعيد قراءة الكائن وحده)
-curl -s "http://localhost:8000/api/admin/check/$DOC_ID" | python3 -m json.tool
+curl -s -H "X-Admin-Token: $ADMIN_TOKEN" \
+  "http://localhost:8000/api/admin/check/$DOC_ID" | python3 -m json.tool
 ```
 
 **اشرح:** الحقل `size_matches: true` يعني أن الحجم المخزَّن يطابق الحجم المرسل.
@@ -298,7 +302,7 @@ pytest -q                                   # عدد الاختبارات الن
 python scripts/verify_cluster.py            # 14/14
 python scripts/verify_upload_s3.py          # 14/14
 python scripts/verify_nginx.py              # 18/18
-python scripts/validate_deployment.py       # 39/39
+python scripts/validate_deployment.py       # 45/45
 ```
 
 **الجملة الختامية:** «ثلاثة مستويات تحقق مختلفة: اختبارات وحدة لا تتصل بالشبكة،

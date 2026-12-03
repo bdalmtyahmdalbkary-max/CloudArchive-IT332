@@ -22,6 +22,9 @@ services:
       ELECTION_TIMEOUT_SECONDS: ${ELECTION_TIMEOUT_SECONDS:-8}
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
+      # Operator credential for /api/admin/* and the manual election. Falls back
+      # to INTERNAL_TOKEN inside the app when left empty.
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
     ports:
       - "8000:5000"
     networks:
@@ -54,6 +57,7 @@ services:
       ELECTION_TIMEOUT_SECONDS: ${ELECTION_TIMEOUT_SECONDS:-8}
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:?set INTERNAL_TOKEN in .env}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
     ports:
       - "8001:5000"
     networks:

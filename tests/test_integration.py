@@ -109,8 +109,8 @@ def test_node_status_exposes_the_election_fields(client):
     assert body["node_id"] == "node1"
 
 
-def test_single_node_election_endpoint_explains_it_cannot_run(client):
-    response = client.post("/api/election/start")
+def test_single_node_election_endpoint_explains_it_cannot_run(client, admin_headers):
+    response = client.post("/api/election/start", headers=admin_headers)
     assert response.status_code == 400
     assert response.get_json()["error"] == "no_peers"
 
@@ -156,11 +156,11 @@ def test_activity_feed_records_uploads_and_deletes(client):
     assert any(entry["kind"] == "delete" for entry in body["activity"])
 
 
-def test_seed_creates_real_documents_only_once(client, s3):
-    first = client.post("/api/admin/seed").get_json()
+def test_seed_creates_real_documents_only_once(client, s3, admin_headers):
+    first = client.post("/api/admin/seed", headers=admin_headers).get_json()
     assert first["created"] == 3
 
-    second = client.post("/api/admin/seed").get_json()
+    second = client.post("/api/admin/seed", headers=admin_headers).get_json()
     assert second["created"] == 0
 
     listing = client.get("/api/documents").get_json()
@@ -169,14 +169,14 @@ def test_seed_creates_real_documents_only_once(client, s3):
     assert len(s3.objects) == 6
 
 
-def test_independent_storage_check_proves_the_object_exists(client):
+def test_independent_storage_check_proves_the_object_exists(client, admin_headers):
     created = client.post(
         "/api/upload",
         data={"file": (io.BytesIO(SAMPLE), "proof.txt"), "name": "Proof Doc"},
         content_type="multipart/form-data",
     ).get_json()["document"]
 
-    proof = client.get(f"/api/admin/check/{created['id']}").get_json()
+    proof = client.get(f"/api/admin/check/{created['id']}", headers=admin_headers).get_json()
 
     assert proof["success"] is True
     assert proof["size_matches"] is True
@@ -185,8 +185,8 @@ def test_independent_storage_check_proves_the_object_exists(client):
     assert proof["bucket"] == "cloudarchive-test-bucket"
 
 
-def test_independent_storage_check_reports_unknown_documents(client):
-    response = client.get("/api/admin/check/doc_ffffffffffff")
+def test_independent_storage_check_reports_unknown_documents(client, admin_headers):
+    response = client.get("/api/admin/check/doc_ffffffffffff", headers=admin_headers)
     assert response.status_code == 404
 
 

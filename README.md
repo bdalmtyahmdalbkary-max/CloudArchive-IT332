@@ -383,7 +383,7 @@ docker compose --profile bonus up -d
 cd CloudArchive-IT332-Final
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
-cp .env.example .env          # املأ S3_BUCKET و INTERNAL_TOKEN
+cp .env.example .env          # املأ S3_BUCKET و INTERNAL_TOKEN (+ ADMIN_TOKEN اختياري)
 ./scripts/start.sh            # Node1 :8000 و Node2 :8001
 ```
 
@@ -544,7 +544,8 @@ docker compose exec node1 curl -s http://127.0.0.1:5000/api/ready
 # 2) رفع ملف ثم إثبات مستقل بمعرّف الوثيقة
 DOC_ID=$(curl -s -F "file=@report.pdf" http://localhost:8000/upload \
          | python3 -c "import sys,json;print(json.load(sys.stdin)['document']['id'])")
-curl -s "http://localhost:8000/api/admin/check/$DOC_ID"
+curl -s -H "X-Admin-Token: $ADMIN_TOKEN" \
+  "http://localhost:8000/api/admin/check/$DOC_ID"
 
 # 3) من خارج التطبيق تماماً
 aws s3 ls s3://$S3_BUCKET/documents/ --recursive --human-readable
@@ -567,6 +568,50 @@ aws s3api head-object --bucket $S3_BUCKET --key "documents/$DOC_ID/report.pdf"
 ```
 
 ---
+
+## 30. حماية المسارات الإدارية (Operator Token)
+
+هناك ثلاثة مسارات تُغيّر حالة النظام ولا يجوز أن تكون مفتوحة للعامة:
+
+| المسار | الخطر |
+|---|---|
+| `POST /api/admin/seed` | يكتب كائنات تجريبية داخل الأرشيف |
+| `GET /api/admin/check/<doc_id>` | يكشف بنية الـ Bucket ومفاتيح الكائنات |
+| `POST /api/election/start` | يفرض انتخاباً على عنقود سليم (إرباك متعمّد) |
+
+**الطبقة الأولى — داخل التطبيق:** تُمرَّر `X-Admin-Token` (أو الحقل `admin_token`
+في طلب `POST`). المقارنة بـ `hmac.compare_digest`، وأي طلب بلا رمز أو برمز خاطئ
+يعيد `403` **دون** تنفيذ أي عمل ودون كشف أي معلومة داخلية. إذا لم يُضبط أي رمز
+فالمسار مغلق لا مفتوح.
+
+**الطبقة الثانية — عند الوكيل:** Nginx يعيد `403` لكل بادئة `/api/admin/`
+ولمسار `/api/election/start`، و`403` لكل `/internal/`. لا تعتمد الحماية على
+Nginx وحده، لأن منفذ العقدة يمكن الاتصال به مباشرة (وهو مطلوب للعرض الحي).
+
+**لماذا رَمزان مختلفان؟** `INTERNAL_TOKEN` سرّ بين الحاويات، و`ADMIN_TOKEN` سرّ
+المشغّل. فصلهما يعني أن تسريب أحدهما لا يمنح الآخر: حاوية تستطيع إرسال Heartbeat
+لا تستطيع تلقائياً بذر الأرشيف أو فرض انتخاب. إن ترك `ADMIN_TOKEN` فارغاً يعود
+التطبيق إلى `INTERNAL_TOKEN` (سرّ واحد يكفي للتشغيل الصغير).
+
+```bash
+# توليد رمز مشغّل منفصل وحفظه في .env
+python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+
+# استخدامه في العرض الحي
+curl -s -X POST -H "X-Admin-Token: $ADMIN_TOKEN" \
+     http://localhost:8000/api/admin/seed
+curl -s -H "X-Admin-Token: $ADMIN_TOKEN" \
+     http://localhost:8000/api/admin/check/$DOC_ID
+curl -s -X POST -H "X-Admin-Token: $ADMIN_TOKEN" \
+     http://localhost:8000/api/election/start
+```
+
+في صفحة **Monitoring** يوجد حقل «Operator token»؛ يُخزَّن في `sessionStorage`
+فقط (لا في `localStorage` ولا في الصفحة) ويُرسَل مع زر «Trigger election».
+
+**الاختبارات:** `tests/test_admin_security.py` يثبت الرفض بلا رمز، والرفض برمز
+خاطئ، وأن رمز العنقود لا يعمل كرمز مشغّل، وأن المسارات العامة بقيت تعمل، وأن
+الرمز لا يُطبع داخل HTML.
 
 ## 20. Team Roles and Responsibilities
 

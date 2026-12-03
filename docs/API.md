@@ -397,7 +397,10 @@ trivial and the endpoint would be misleading.
 
 `kind` is one of `BOOT`, `ELECTION`, `OK`, `COORDINATOR`, `HEARTBEAT`,
 `HEARTBEAT_TIMEOUT`, `ELECTION_TIMEOUT`, `LEADER_UNKNOWN`, `REJECT`, `BOOT_SYNC`,
-`BOOT_TAKEOVER`. The buffer holds the last 60 frames.
+`BOOT_TAKEOVER`. The buffer holds the last 200 frames, and when it is full a
+routine `HEARTBEAT` frame is evicted before any state-change frame, so a minute of
+leader heartbeats cannot push the `ELECTION` / `HEARTBEAT_TIMEOUT` /
+`COORDINATOR` frames out of the log.
 
 ---
 
@@ -425,6 +428,20 @@ trivial and the endpoint would be misleading.
 ---
 
 ## Admin endpoints
+
+All three routes below are **operator actions**, not public API. They require the
+operator token, sent as the `X-Admin-Token` header (or as an `admin_token` form
+field on a `POST`). A missing or wrong token returns `403` with
+`{"success": false, "error": "forbidden"}` and performs no work.
+
+The operator token is `ADMIN_TOKEN`, which falls back to `INTERNAL_TOKEN` when
+unset. Keeping them separable matters: a container that may send coordination
+frames must not automatically be allowed to seed the archive or force an
+election. The token is compared with `hmac.compare_digest`.
+
+Nginx additionally returns `403` for the whole `/api/admin/` prefix and for
+`/api/election/start`, so the operations are also unreachable through the proxy.
+That is the second layer, not the only one — a node port can be called directly.
 
 **POST /api/admin/seed** — creates three real sample documents, but only when the
 archive is empty. Returns `{"created": 3}` the first time and `{"created": 0}`

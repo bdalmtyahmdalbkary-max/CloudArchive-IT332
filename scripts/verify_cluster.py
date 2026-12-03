@@ -227,6 +227,9 @@ def main() -> int:
         try:
             response = requests.post(
                 f"http://127.0.0.1:{NODE1_PORT}/api/election/start",
+                # Operator route: the admin token is required, and in this
+                # verification environment it falls back to INTERNAL_TOKEN.
+                headers={"X-Admin-Token": TOKEN},
                 timeout=10,
             )
             body = response.json()

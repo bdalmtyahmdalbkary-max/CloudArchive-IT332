@@ -40,6 +40,17 @@ const api = (() => {
       }),
     del: (path) => request(path, { method: 'DELETE' }),
 
+    /** Admin calls carry the operator token the user typed on the page. */
+    adminPost: (path, token, body) =>
+      request(path, {
+        method: 'POST',
+        headers: token ? { 'X-Admin-Token': token } : {},
+        body: body ? JSON.stringify(body) : undefined,
+      }),
+
+    adminGet: (path, token) =>
+      request(path, { headers: token ? { 'X-Admin-Token': token } : {} }),
+
     /** Multipart upload with progress; XHR because fetch has no upload progress. */
     upload(path, formData, onProgress) {
       return new Promise((resolve, reject) => {

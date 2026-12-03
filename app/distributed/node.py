@@ -15,6 +15,23 @@ import threading
 import time
 from collections import deque
 
+# How many coordination frames are retained for the monitoring page.
+MESSAGE_BACKLOG = 200
+# Frames that describe a state change. They are never the first thing evicted.
+CRITICAL_KINDS = frozenset(
+    {
+        "ELECTION",
+        "COORDINATOR",
+        "HEARTBEAT_TIMEOUT",
+        "ELECTION_TIMEOUT",
+        "LEADER_UNKNOWN",
+        "BOOT",
+        "BOOT_SYNC",
+        "BOOT_TAKEOVER",
+        "REJECT",
+    }
+)
+
 
 class NodeState:
     ROLE_LEADER = "leader"
@@ -35,7 +52,12 @@ class NodeState:
         self._last_heartbeat = 0.0
         self._election_started_at = 0.0
         self._waiting_since = 0.0
-        self._messages: deque[dict] = deque(maxlen=60)
+        # Bounded coordination log. The cap is generous because the leader emits
+        # one HEARTBEAT frame per peer per interval: at one second that is 60
+        # frames a minute, which silently evicted the ELECTION and
+        # HEARTBEAT_TIMEOUT frames an operator actually needs during a demo.
+        # See ``log_message`` for the eviction policy that keeps those.
+        self._messages: deque[dict] = deque(maxlen=MESSAGE_BACKLOG)
         self._request_count = 0
         self._upload_count = 0
 
@@ -199,7 +221,18 @@ class NodeState:
         detail: str = "",
         term: int | None = None,
     ) -> None:
+        """Record one coordination frame.
+
+        Periodic HEARTBEAT traffic is the background noise of this system: the
+        leader emits one frame per peer per interval whether or not anything
+        happens. When the backlog is full, a routine heartbeat is therefore
+        evicted before any state change, so the frames that explain an outage
+        survive the minute of noise that follows it.
+        """
         with self._lock:
+            if len(self._messages) >= MESSAGE_BACKLOG:
+                self._evict_one()
+
             self._messages.appendleft(
                 {
                     "kind": kind,
@@ -210,6 +243,18 @@ class NodeState:
                     "at": time.time(),
                 }
             )
+
+    def _evict_one(self) -> None:
+        """Drop the oldest routine frame; only evict a critical frame if forced.
+
+        Called with the lock held. ``deque`` iterates oldest-first, so the first
+        routine match is the least surprising thing to lose.
+        """
+        for frame in self._messages:
+            if frame.get("kind") not in CRITICAL_KINDS:
+                self._messages.remove(frame)
+                return
+        self._messages.pop()
 
     def messages(self, limit: int = 20) -> list[dict]:
         with self._lock:

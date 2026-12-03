@@ -287,7 +287,8 @@ curl -s http://localhost:8001/api/documents/$ID | python3 -m json.tool
 # must return the same document: the archive is shared through S3, not memory
 
 # 3. Independent existence proof
-curl -s http://localhost:8001/api/admin/check/$ID | python3 -m json.tool
+curl -s -H "X-Admin-Token: $ADMIN_TOKEN" \
+  http://localhost:8001/api/admin/check/$ID | python3 -m json.tool
 # must show size_matches: true
 
 # 4. Confirm it exists in the bucket, outside the application

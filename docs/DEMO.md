@@ -135,7 +135,8 @@ Then, with Option A:
 ```bash
 ID=<the id shown in the upload result>
 aws s3 ls "s3://$BUCKET/documents/$ID/"
-curl -s http://<host>:8001/api/admin/check/$ID | python3 -m json.tool
+curl -s -H "X-Admin-Token: $ADMIN_TOKEN" \
+  http://<host>:8001/api/admin/check/$ID | python3 -m json.tool
 ```
 
 **Say:** *"This second call re-reads the object from the bucket and compares it

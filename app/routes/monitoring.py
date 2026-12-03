@@ -17,7 +17,7 @@ from app.distributed.heartbeat import heartbeat_service
 from app.distributed.node import node_state
 from app.services.document_service import document_service
 from app.services.s3_service import DocumentNotFound, StorageUnavailable
-from app.utils.security import internal_only
+from app.utils.security import admin_only, internal_only
 
 logger = logging.getLogger(__name__)
 
@@ -111,11 +111,14 @@ def monitoring_snapshot():
 
 
 @monitoring_bp.post("/api/election/start")
+@admin_only
 def start_election():
     """Run a Bully election on demand.
 
     Automatic failover never depends on this endpoint, but it lets the operator
-    demonstrate the algorithm without killing a container.
+    demonstrate the algorithm without killing a container. It is an operator
+    action: forcing a contest on a healthy cluster is exactly what an intruder
+    would do to cause churn, so the operator token is required.
     """
     if not node_state.peer_urls():
         return (
@@ -217,6 +220,7 @@ def internal_ok():
 
 
 @monitoring_bp.post("/api/admin/seed")
+@admin_only
 def seed_archive():
     """Populate an empty bucket with real sample documents for the demo.
 
@@ -252,6 +256,7 @@ def seed_archive():
 
 
 @monitoring_bp.get("/api/admin/check/<doc_id>")
+@admin_only
 def check_document(doc_id: str):
     """Independent existence proof used by the demonstration script.
 

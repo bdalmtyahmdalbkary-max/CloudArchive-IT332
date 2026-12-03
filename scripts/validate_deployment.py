@@ -390,9 +390,36 @@ def check_iam() -> None:
 
 
 def check_config_guard() -> None:
-    """The app must refuse a production boot with a weak/placeholder token."""
-    env = os.environ.copy()
-    env.update(
+    """The app must refuse a production boot with a weak/placeholder token.
+
+    The probe imports ``app.settings`` — not ``app.config`` and not ``app`` —
+    because that module has no Flask dependency. An earlier version imported
+    ``app.config``, which executed the ``app`` package's ``__init__`` and dragged
+    in Flask, boto3 and requests; in an environment without those installed the
+    check reported a false failure instead of testing the rule. Importing the
+    policy module directly makes the check hermetic.
+    """
+    code = (
+        "import json, sys;"
+        "sys.path.insert(0, '.');"
+        "from app.settings import validate;"
+        "import os;"
+        "problems = validate(os.environ);"
+        "print(json.dumps(problems))"
+    )
+
+    def run_probe(overrides: dict[str, str]) -> list[str]:
+        env = {key: value for key, value in os.environ.items() if not key.startswith(("S3_", "PEER", "NODE_", "INTERNAL_", "ADMIN_", "ENVIRONMENT", "AWS_"))}
+        env.update(overrides)
+        out = subprocess.run(
+            [sys.executable, "-c", code], cwd=str(ROOT), env=env, capture_output=True, text=True
+        )
+        try:
+            return json.loads(out.stdout.strip().splitlines()[-1])
+        except (IndexError, json.JSONDecodeError):
+            return [f"probe failed: {out.stderr.strip()[-200:] or 'no output'}"]
+
+    placeholder = run_probe(
         {
             "ENVIRONMENT": "production",
             "S3_BUCKET": "cloudarchive-production-guard",
@@ -401,43 +428,100 @@ def check_config_guard() -> None:
             "PEER_PRIORITIES": "",
         }
     )
-    code = (
-        "import sys;"
-        "sys.path.insert(0, '.');"
-        "from app.config import Config;"
-        "problems = Config.validate();"
-        "print(len(problems));"
-        "print(problems[0] if problems else '')"
-    )
-    out = subprocess.run(
-        [sys.executable, "-c", code], cwd=str(ROOT), env=env, capture_output=True, text=True
-    )
-    lines = out.stdout.strip().splitlines()
-    count = int(lines[0]) if lines and lines[0].isdigit() else 0
     record(
         "production_rejects_placeholder_token",
-        count >= 1,
-        f"{count} configuration problem(s) reported for a placeholder token",
+        any("INTERNAL_TOKEN" in problem for problem in placeholder),
+        f"{len(placeholder)} problem(s): {placeholder[0] if placeholder else 'none'}",
     )
 
-    env_prod_s3 = os.environ.copy()
-    env_prod_s3.update(
+    override = run_probe(
         {
             "ENVIRONMENT": "production",
             "S3_BUCKET": "cloudarchive-production-guard",
             "INTERNAL_TOKEN": "a" * 48,
             "S3_ENDPOINT_URL": "http://127.0.0.1:5010",
+            "PEERS": "",
+            "PEER_PRIORITIES": "",
         }
     )
-    out = subprocess.run(
-        [sys.executable, "-c", code], cwd=str(ROOT), env=env_prod_s3, capture_output=True, text=True
-    )
-    lines = out.stdout.strip().splitlines()
-    count = int(lines[0]) if lines and lines[0].isdigit() else 0
     record(
         "production_rejects_local_s3_override",
-        count >= 1,
-        "a local S3 endpoint override is refused in production",
+        any("S3_ENDPOINT_URL" in problem for problem in override),
+        f"{len(override)} problem(s): {override[0] if override else 'none'}",
+    )
+
+    clean = run_probe(
+        {
+            "ENVIRONMENT": "production",
+            "S3_BUCKET": "cloudarchive-production-guard",
+            "INTERNAL_TOKEN": "b" * 48,
+            "PEERS": "",
+            "PEER_PRIORITIES": "",
+            "S3_ENDPOINT_URL": "",
+        }
+    )
+    record(
+        "production_accepts_a_valid_environment",
+        clean == [],
+        "a correctly configured production environment reports no problems"
+        if not clean
+        else f"unexpected problems: {clean}",
+    )
+
+    # The policy module must stay importable without the web stack. This is the
+    # structural guarantee behind the two checks above.
+    source = (ROOT / "app" / "settings.py").read_text(encoding="utf-8")
+    record(
+        "settings_module_is_flask_free",
+        not re.search(r"^\s*(from|import)\s+flask", source, re.MULTILINE),
+        "app/settings.py imports no Flask symbol, so config rules are testable alone",
+    )
+
+
+# --- 6. administrative surface ------------------------------------------
+
+
+def check_admin_protection() -> None:
+    """Operator routes must be guarded in code and refused at the proxy."""
+    source = (ROOT / "app" / "routes" / "monitoring.py").read_text(encoding="utf-8")
+
+    guarded = {}
+    for route in ("/api/admin/seed", "/api/admin/check/<doc_id>", "/api/election/start"):
+        block = source.split(f'"{route}"', 1)
+        following = block[1].split("def ", 1)[0] if len(block) > 1 else ""
+        guarded[route] = "@admin_only" in following
+
+    record(
+        "admin_routes_require_an_operator_token",
+        all(guarded.values()),
+        "seed, storage check and manual election all use admin_only"
+        if all(guarded.values())
+        else f"unguarded: {[route for route, ok in guarded.items() if not ok]}",
+    )
+
+    security = (ROOT / "app" / "utils" / "security.py").read_text(encoding="utf-8")
+    record(
+        "admin_token_compared_in_constant_time",
+        "hmac.compare_digest" in security,
+        "the operator token is compared with hmac.compare_digest",
+    )
+
+    nginx = (ROOT / "nginx" / "nginx.conf").read_text(encoding="utf-8")
+    record(
+        "nginx_blocks_admin_prefix",
+        bool(re.search(r"location\s+/api/admin/\s*\{[^}]*return 403", nginx)),
+        "the proxy refuses the whole /api/admin/ prefix, not just /seed",
+    )
+
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    # Match the YAML key, not the shell expansion: "${ADMIN_TOKEN:-}" also
+    # contains the substring "ADMIN_TOKEN:" and would inflate a naive count.
+    token_lines = re.findall(r"^\s+ADMIN_TOKEN:\s*(.+)$", compose, re.MULTILINE)
+    record(
+        "compose_passes_operator_token",
+        len(token_lines) == 2 and all("${ADMIN_TOKEN" in line for line in token_lines),
+        f"{len(token_lines)} node(s) receive ADMIN_TOKEN from the environment, "
+        "never from a literal value",
     )
 
 
@@ -449,6 +533,7 @@ def main() -> int:
     check_nginx()
     check_iam()
     check_config_guard()
+    check_admin_protection()
 
     passed = sum(1 for _, ok, _ in results if ok)
     total = len(results)

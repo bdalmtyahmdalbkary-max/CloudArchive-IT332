@@ -7,7 +7,7 @@
 > * **Nginx** *is* installed in the review environment (`/usr/sbin/nginx`). The
 >   real binary now runs against two live nodes in `scripts/verify_nginx.py`
 >   (18/18 checks, including SIGKILL failover and upstream rejoin).
-> * The suite has grown to **199 tests** after `tests/test_upload_official.py`
+> * The suite has grown to **215 tests** after `tests/test_upload_official.py`
 >   was added for the official `/upload` contract.
 >
 > Docker and AWS remained unavailable, so those rows are unchanged.

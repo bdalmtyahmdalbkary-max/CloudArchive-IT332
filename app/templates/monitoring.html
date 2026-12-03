@@ -5,6 +5,17 @@
 {% block subheading %}Live node status, heartbeat, election state and availability{% endblock %}
 
 {% block topbar_actions %}
+<label class="muted small" for="admin-token" style="display:flex;align-items:center;gap:6px">
+  Operator token
+  <input
+    id="admin-token"
+    type="password"
+    autocomplete="off"
+    placeholder="X-Admin-Token"
+    aria-label="Operator token for administrative actions"
+    style="width:150px;padding:5px 8px;border:1px solid var(--line);border-radius:7px;font-size:.8rem"
+  >
+</label>
 <button class="btn" id="btn-election">Trigger election</button>
 {% endblock %}
 

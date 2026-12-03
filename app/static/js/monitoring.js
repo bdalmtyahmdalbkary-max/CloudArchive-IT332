@@ -114,12 +114,37 @@
     }
   }
 
+  /* The operator token is kept in sessionStorage only: it is required for the
+     administrative actions on this page and must not persist on a shared
+     machine after the tab is closed. */
+  const TOKEN_KEY = 'cloudarchive.admin_token';
+
+  function operatorToken() {
+    const field = document.getElementById('admin-token');
+    return (field && field.value.trim()) || sessionStorage.getItem(TOKEN_KEY) || '';
+  }
+
+  const tokenField = document.getElementById('admin-token');
+  if (tokenField) {
+    tokenField.value = sessionStorage.getItem(TOKEN_KEY) || '';
+    tokenField.addEventListener('change', () => {
+      const value = tokenField.value.trim();
+      if (value) sessionStorage.setItem(TOKEN_KEY, value);
+      else sessionStorage.removeItem(TOKEN_KEY);
+    });
+  }
+
   document.getElementById('btn-election').addEventListener('click', async (event) => {
     const button = event.currentTarget;
+    const token = operatorToken();
+    if (!token) {
+      toast('Enter the operator token first (X-Admin-Token).', 'warn');
+      return;
+    }
     button.disabled = true;
     button.textContent = 'Running…';
     try {
-      const result = await api.post('/api/election/start');
+      const result = await api.adminPost('/api/election/start', token);
       toast(
         result.status === 'completed'
           ? `Election complete: ${result.leader_id} leads term ${result.term}`

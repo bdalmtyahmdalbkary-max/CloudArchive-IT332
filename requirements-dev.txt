@@ -2,3 +2,12 @@
 
 # Test-only dependencies
 pytest==8.3.2
+
+# End-to-end verification tools (scripts/verify_upload_s3.py,
+# scripts/verify_nginx.py) start a local S3-compatible server instead of calling
+# AWS. moto is therefore required to *run* those scripts, but not to serve the
+# application, which is why it lives here rather than in requirements.txt.
+moto==5.0.14
+# moto's standalone server (python -m moto.server) imports flask_cors; without it
+# the server refuses to start and the verification scripts report a false failure.
+flask-cors==5.0.0
